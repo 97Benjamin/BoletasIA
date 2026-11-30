@@ -37,6 +37,11 @@ yarn-error.*
 .env
 .env*.local
 
+# secretos y scripts locales (no subir nunca)
+clave supabase.txt
+clave*.txt
+BackEnd_Boleta/app/us.py
+
 # typescript
 *.tsbuildinfo
 
