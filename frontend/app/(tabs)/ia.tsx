@@ -69,6 +69,8 @@ export default function AsistenteScreen() {
   const [draft, setDraft] = useState('');
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState('');
+  // Aviso del backend cuando el proveedor propio del usuario falló y se usaron los gratis.
+  const [avisoIA, setAvisoIA] = useState('');
   const [chats, setChats] = useState<ChatResumen[]>([]);
   const [chatActivoId, setChatActivoId] = useState<number | null>(null);
   const [menuChats, setMenuChats] = useState(false);
@@ -232,6 +234,7 @@ export default function AsistenteScreen() {
     const value = question.trim();
     if (!value || asking) return;
     setError('');
+    setAvisoIA('');
     setDraft('');
     setMessages((previous) => [...previous, { role: 'user', text: value }]);
     setAsking(true);
@@ -273,6 +276,9 @@ export default function AsistenteScreen() {
         ...previous,
         { role: 'ia', text: respuesta.trim() },
       ]);
+      if (isRecord(payload) && typeof payload.aviso_ia === 'string') {
+        setAvisoIA(payload.aviso_ia);
+      }
       const respondedChatId =
         isRecord(payload) && typeof payload.chat_id === 'number'
           ? payload.chat_id
@@ -413,6 +419,12 @@ export default function AsistenteScreen() {
         {error ? (
           <Text style={styles.error} lightColor="#b91c1c" darkColor="#fca5a5">
             {error}
+          </Text>
+        ) : null}
+
+        {avisoIA ? (
+          <Text style={styles.error} lightColor="#92400e" darkColor="#fcd34d">
+            ⚠️ {avisoIA}
           </Text>
         ) : null}
 

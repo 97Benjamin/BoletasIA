@@ -16,6 +16,7 @@ import type { ImagePickerAsset } from 'expo-image-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { Link, Redirect } from 'expo-router';
 
+import AjustesIA from '@/components/AjustesIA';
 import { Text, View } from '@/components/Themed';
 import { useThemeMode } from '@/components/ThemeMode';
 import { supabase } from '@/src/services/supabase';
@@ -249,7 +250,6 @@ export default function AccountScreen() {
   );
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [addingAccount, setAddingAccount] = useState(false);
-  const [newName, setNewName] = useState('');
   const [newBanco, setNewBanco] = useState('');
   const [newTipo, setNewTipo] = useState<TipoCuenta>('debito');
   // Solo para tipo='credito': cupo total y ciclo de facturación.
@@ -1214,8 +1214,6 @@ export default function AccountScreen() {
 
   async function handleAddAccount() {
     if (!user) return;
-    const nombre = newName.trim();
-    // Nombre opcional: si está vacío, se usa el tipo como identidad en la fila
     if (!TIPOS_CUENTA.includes(newTipo)) {
       setAccountsError('Elige un tipo de cuenta válido.');
       return;
@@ -1265,10 +1263,13 @@ export default function AccountScreen() {
     setAccountSaving(true);
     setAccountsError('');
     try {
-      const nombreFinal = nombre || (newTipo === 'credito' ? 'Crédito' : newTipo === 'ahorro' ? 'Ahorro' : newTipo === 'debito' ? 'Débito' : 'Efectivo');
+      // La cuenta ya no se nombra a mano: se identifica por tipo y banco. Igual se guarda
+      // un nombre derivado ("Débito · Banco de Chile") porque otras pantallas lo leen.
+      const nombreTipo = newTipo === 'credito' ? 'Crédito' : newTipo === 'ahorro' ? 'Ahorro' : newTipo === 'debito' ? 'Débito' : 'Efectivo';
+      const nombreFinal = newBanco.trim() ? `${nombreTipo} · ${newBanco.trim()}` : nombreTipo;
       const { error } = await supabase.from('cuentas').insert({
         user_id: user.id,
-        nombre: nombre.trim() || null,
+        nombre: nombreFinal,
         tipo: newTipo,
         banco: newBanco.trim() ? newBanco.trim() : null,
         ...(newTipo === 'credito'
@@ -1287,7 +1288,6 @@ export default function AccountScreen() {
         );
         return;
       }
-      setNewName('');
       setNewBanco('');
       setNewTipo('debito');
       setNewCupo('');
@@ -1371,6 +1371,9 @@ export default function AccountScreen() {
     const saldo = cuenta.saldoActual;
     return typeof saldo === 'number' ? suma + saldo : suma;
   }, 0);
+  // Editar/Eliminar de presupuestos: el índigo y el rojo oscuros casi no se leen en modo oscuro.
+  const presAccionColor = { color: colorScheme === 'dark' ? '#a5b4fc' : '#4f46e5' };
+  const presAccionEliminarColor = { color: colorScheme === 'dark' ? '#f87171' : '#b91c1c' };
   const totalColor = (() => {
     const verde = colorScheme === 'dark' ? '#34d399' : '#15803d';
     const rojo = colorScheme === 'dark' ? '#f87171' : '#b91c1c';
@@ -1404,7 +1407,7 @@ export default function AccountScreen() {
           .order('nombre'),
         supabase
           .from('subcategorias')
-          .select('id, nombre, categoria_id')
+          .select('id, nombre, categoria_id, user_id')
           .order('nombre'),
         supabase
           .from('etiquetas')
@@ -1446,6 +1449,7 @@ export default function AccountScreen() {
             id?: unknown;
             nombre?: unknown;
             categoria_id?: unknown;
+            user_id?: unknown;
           };
           if (
             typeof record?.id !== 'number' ||
@@ -1460,7 +1464,11 @@ export default function AccountScreen() {
               id: record.id,
               nombre: record.nombre.trim(),
               categoriaId: record.categoria_id,
-              editable: idPropias.has(record.categoria_id),
+              // Propia si es del usuario (user_id); las por defecto (user_id null) son
+              // de solo lectura, aunque cuelguen de una categoría propia.
+              editable:
+                record.user_id === userId ||
+                (record.user_id === undefined && idPropias.has(record.categoria_id)),
             },
           ];
         }
@@ -1491,15 +1499,11 @@ export default function AccountScreen() {
       setEditorCategorias(catsCargadas);
       setEditorSubcats(subsCargadas);
       setEditorEtiquetas(tagsCargadas);
-      // La categoría padre elegida debe seguir existiendo y ser propia.
-      const propiasIds = new Set(
-        catsCargadas.filter((cat) => !cat.global).map((cat) => cat.id)
-      );
+      // La categoría padre elegida debe seguir existiendo (puede ser propia o por defecto).
+      const catIds = new Set(catsCargadas.map((cat) => cat.id));
       setEditorSubPadre(
         (prev) =>
-          prev !== null && propiasIds.has(prev)
-            ? prev
-            : propiasIds.values().next().value ?? null
+          prev !== null && catIds.has(prev) ? prev : catsCargadas[0]?.id ?? null
       );
     } catch (e) {
       setCatEditorError(
@@ -1517,12 +1521,11 @@ export default function AccountScreen() {
     setEditorNuevoIcono('');
     setCatEditorError('');
     if (tab === 'subcategorias') {
-      const propias = editorCategorias.filter((cat) => !cat.global);
       setEditorSubPadre(
         (prev) =>
-          prev !== null && propias.some((cat) => cat.id === prev)
+          prev !== null && editorCategorias.some((cat) => cat.id === prev)
             ? prev
-            : propias[0]?.id ?? null
+            : editorCategorias[0]?.id ?? null
       );
     }
   }
@@ -1873,7 +1876,7 @@ export default function AccountScreen() {
   async function crearSubcategoriaEditor() {
     const nombre = editorNuevoNombre.trim();
     if (editorSubPadre === null) {
-      setCatEditorError('Elige primero una categoría propia como "Padre".');
+      setCatEditorError('Elige primero la categoría padre.');
       return;
     }
     if (!nombre) {
@@ -1894,7 +1897,7 @@ export default function AccountScreen() {
     try {
       const { error } = await supabase
         .from('subcategorias')
-        .insert({ categoria_id: editorSubPadre, nombre });
+        .insert({ categoria_id: editorSubPadre, nombre, user_id: user?.id });
       if (error) throw error;
       setEditorNuevoNombre('');
       await trasMutacionCatalogo();
@@ -2385,17 +2388,6 @@ export default function AccountScreen() {
         <View style={styles.addCard} lightColor="#ffffff" darkColor="#1f2937">
           <TextInput
             style={inputStyle}
-            value={newName}
-            onChangeText={setNewName}
-            placeholder="Nombre de la cuenta (ej: Cuenta Vista)"
-            placeholderTextColor={
-              colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
-            }
-            autoCapitalize="sentences"
-            onSubmitEditing={() => void handleAddAccount()}
-          />
-          <TextInput
-            style={[inputStyle, styles.campoSecundario]}
             value={newBanco}
             onChangeText={setNewBanco}
             placeholder="Banco (ej: Banco de Chile) — opcional"
@@ -2814,13 +2806,15 @@ export default function AccountScreen() {
                       accessibilityRole="button"
                       onPress={() => abrirPresupuestoEdicion(pres)}
                     >
-                      <Text style={styles.presAccion}>Editar</Text>
+                      <Text style={[styles.presAccion, presAccionColor]}>Editar</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       accessibilityRole="button"
                       onPress={() => confirmarEliminarPresupuesto(pres)}
                     >
-                      <Text style={styles.presAccionEliminar}>Eliminar</Text>
+                      <Text style={[styles.presAccionEliminar, presAccionEliminarColor]}>
+                        Eliminar
+                      </Text>
                     </TouchableOpacity>
                   </View>
                 </View>
@@ -2852,6 +2846,9 @@ export default function AccountScreen() {
       >
         Categorías, subcategorías y etiquetas que usas al clasificar tus gastos.
       </Text>
+
+      {/* ---- Sección Inteligencia artificial (modelos gratis o proveedor propio) ---- */}
+      <AjustesIA colorScheme={colorScheme === 'dark' ? 'dark' : 'light'} />
 
       {/* ---- Modal detalle de presupuesto ---- */}
       <Modal
@@ -2950,14 +2947,16 @@ export default function AccountScreen() {
                       onPress={() => abrirPresupuestoEdicion(presDetalle)}
                       style={styles.presDetalleBoton}
                     >
-                      <Text style={styles.presAccion}>✏️ Editar</Text>
+                      <Text style={[styles.presAccion, presAccionColor]}>✏️ Editar</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       accessibilityRole="button"
                       onPress={() => confirmarEliminarPresupuesto(presDetalle)}
                       style={styles.presDetalleBoton}
                     >
-                      <Text style={styles.presAccionEliminar}>🗑 Eliminar</Text>
+                      <Text style={[styles.presAccionEliminar, presAccionEliminarColor]}>
+                        🗑 Eliminar
+                      </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       accessibilityRole="button"
@@ -3579,36 +3578,21 @@ export default function AccountScreen() {
 
                   {catEditorTab === 'subcategorias' ? (
                     <>
-                      <Text style={styles.presSeccion}>
-                        Categoría padre (tuya)
-                      </Text>
+                      <Text style={styles.presSeccion}>Categoría padre</Text>
                       <ScrollView
                         horizontal
                         showsHorizontalScrollIndicator={false}
                         contentContainerStyle={styles.chipFila}
                       >
-                        {editorCategorias
-                          .filter((cat) => !cat.global)
-                          .map((cat) =>
-                            chipPresupuesto(
-                              `padre-${cat.id}`,
-                              cat.nombre,
-                              editorSubPadre === cat.id,
-                              () => setEditorSubPadre(cat.id)
-                            )
-                          )}
+                        {editorCategorias.map((cat) =>
+                          chipPresupuesto(
+                            `padre-${cat.id}`,
+                            cat.nombre,
+                            editorSubPadre === cat.id,
+                            () => setEditorSubPadre(cat.id)
+                          )
+                        )}
                       </ScrollView>
-                      {editorCategorias.filter((cat) => !cat.global).length ===
-                      0 ? (
-                        <Text
-                          style={styles.catEditorHint}
-                          lightColor="#9ca3af"
-                          darkColor="#6b7280"
-                        >
-                          Primero crea una categoría propia en la pestaña
-                          "Categorías".
-                        </Text>
-                      ) : null}
 
                       <View style={styles.catEditorCrear}>
                         <TextInput
@@ -3789,8 +3773,9 @@ export default function AccountScreen() {
                         lightColor="#9ca3af"
                         darkColor="#6b7280"
                       >
-                        Las subcategorías viven bajo categorías propias, así que
-                        solo se crean y editan ahí.
+                        Puedes crear subcategorías en cualquier categoría, también
+                        en las por defecto. Las tuyas se pueden editar y eliminar;
+                        las que vienen por defecto son de solo lectura.
                       </Text>
                     </>
                   ) : null}
@@ -4055,11 +4040,13 @@ const styles = StyleSheet.create({
   },
   creditoCampos: {
     marginTop: 10,
+    backgroundColor: 'transparent',
   },
   creditoDiasFila: {
     flexDirection: 'row',
     gap: 8,
     marginTop: 10,
+    backgroundColor: 'transparent',
   },
   creditoDiaInput: {
     flex: 1,
@@ -4081,6 +4068,7 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 12,
     flexWrap: 'wrap',
+    backgroundColor: 'transparent',
   },
   tipoChip: {
     paddingVertical: 7,
@@ -4272,6 +4260,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 8,
+    backgroundColor: 'transparent',
   },
   presPct: {
     fontSize: 13,
@@ -4280,6 +4269,7 @@ const styles = StyleSheet.create({
   presAcciones: {
     flexDirection: 'row',
     gap: 16,
+    backgroundColor: 'transparent',
   },
   presAccion: {
     fontSize: 13,
@@ -4339,6 +4329,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 18,
     marginTop: 8,
+    backgroundColor: 'transparent',
   },
   presDetalleBoton: {
     paddingVertical: 8,
@@ -4363,11 +4354,13 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
     marginBottom: 6,
+    backgroundColor: 'transparent',
   },
   // ---- Editor de catálogo ----
   catEditorCrear: {
     flexDirection: 'row',
     alignItems: 'center',
+    backgroundColor: 'transparent',
     gap: 8,
     marginBottom: 8,
   },

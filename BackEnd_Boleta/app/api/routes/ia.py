@@ -9,7 +9,17 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 
 from app.api.dependencies import get_supabase_client
-from app.services.ia_clients import generar_texto
+from app.services.ajustes_ia import config_propia, leer_fila
+from app.services.cifrado import cifrado_disponible, cifrar, descifrar
+from app.services.ia_clients import generar_texto_con_ajustes
+from app.services.proveedores import (
+    NOMBRES,
+    PROVEEDORES,
+    ConfigPropia,
+    ErrorProveedor,
+    texto_propio,
+    validar_base_url,
+)
 
 from typing import Optional
 
@@ -76,6 +86,8 @@ class ConsultaRequest(BaseModel):
 class ConsultaRespuesta(BaseModel):
     respuesta: str
     chat_id: int
+    # Aviso cuando el proveedor propio del usuario falló y se usaron los gratis.
+    aviso_ia: Optional[str] = None
 
 
 def _ahora() -> str:
@@ -479,8 +491,11 @@ async def consultar(
         {"role": "user", "content": pregunta},
     ]
 
+    propio, aviso_ajustes = config_propia(supabase, user_id)
     try:
-        texto = await asyncio.to_thread(generar_texto, mensajes_ia, 0.3)
+        texto, aviso = await asyncio.to_thread(
+            generar_texto_con_ajustes, mensajes_ia, 0.3, propio
+        )
     except Exception as exc:  # noqa: BLE001
         if chat_nuevo and chat_id is not None:
             try:
@@ -518,4 +533,175 @@ async def consultar(
     except Exception as exc:  # noqa: BLE001
         print(f"[ia] no se pudo guardar el turno en {chat_id}: {exc}")
 
-    return ConsultaRespuesta(respuesta=texto, chat_id=chat_id)
+    return ConsultaRespuesta(
+        respuesta=texto, chat_id=chat_id, aviso_ia=aviso or aviso_ajustes
+    )
+
+
+# ---- Ajustes de IA del usuario (modelos gratis o proveedor propio) ----
+# La API key solo entra por PUT y se guarda cifrada; nunca se devuelve.
+
+MODELOS_SUGERIDOS = {
+    "gemini": "gemini-2.5-flash",
+    "openai": "gpt-4.1-mini",
+    "anthropic": "claude-sonnet-4-5",
+    "openrouter": "google/gemini-2.5-flash",
+    "groq": "meta-llama/llama-4-scout-17b-16e-instruct",
+    "compatible": "",
+}
+
+
+class AjustesIARespuesta(BaseModel):
+    modo: str
+    proveedor: Optional[str] = None
+    modelo: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key_ultimos4: Optional[str] = None
+    cifrado_disponible: bool
+    proveedores: list[dict]
+
+
+class AjustesIARequest(BaseModel):
+    modo: str
+    proveedor: Optional[str] = None
+    modelo: Optional[str] = None
+    base_url: Optional[str] = None
+    # Vacía = mantener la key ya guardada (solo si no cambia el proveedor).
+    api_key: Optional[str] = None
+
+
+def _respuesta_ajustes(fila: Optional[dict]) -> AjustesIARespuesta:
+    fila = fila or {}
+    return AjustesIARespuesta(
+        modo=fila.get("modo") or "gratis",
+        proveedor=fila.get("proveedor"),
+        modelo=fila.get("modelo"),
+        base_url=fila.get("base_url"),
+        api_key_ultimos4=fila.get("api_key_ultimos4") if fila.get("api_key_cifrada") else None,
+        cifrado_disponible=cifrado_disponible(),
+        proveedores=[
+            {"id": p, "nombre": NOMBRES[p], "modelo_sugerido": MODELOS_SUGERIDOS[p]}
+            for p in PROVEEDORES
+        ],
+    )
+
+
+@router.get("/ajustes", response_model=AjustesIARespuesta)
+def obtener_ajustes(
+    supabase_y_usuario: tuple = Depends(get_supabase_client),
+) -> AjustesIARespuesta:
+    supabase, user_id = supabase_y_usuario
+    return _respuesta_ajustes(leer_fila(supabase, user_id))
+
+
+def _guardar_fila(supabase, user_id: str, campos: dict) -> dict:
+    try:
+        resultado = (
+            supabase.table("ajustes_ia")
+            .upsert({"user_id": user_id, **campos}, on_conflict="user_id")
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "No se pudieron guardar los ajustes de IA. ¿Ejecutaste la migración "
+                f"ajustes_ia en Supabase? ({str(exc)[:160]})"
+            ),
+        ) from exc
+    filas = resultado.data or []
+    return filas[0] if filas else {"user_id": user_id, **campos}
+
+
+@router.put("/ajustes", response_model=AjustesIARespuesta)
+async def guardar_ajustes(
+    ajustes: AjustesIARequest,
+    supabase_y_usuario: tuple = Depends(get_supabase_client),
+) -> AjustesIARespuesta:
+    supabase, user_id = supabase_y_usuario
+
+    if ajustes.modo == "gratis":
+        # Se conserva el proveedor/key guardados para poder volver a activarlos.
+        fila = _guardar_fila(supabase, user_id, {"modo": "gratis"})
+        return _respuesta_ajustes(fila)
+
+    if ajustes.modo != "propio":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Modo inválido.")
+    if not cifrado_disponible():
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "El servidor no tiene configurado el cifrado (IA_KEYS_SECRET), "
+            "así que no puede guardar API keys.",
+        )
+    proveedor = (ajustes.proveedor or "").strip()
+    if proveedor not in PROVEEDORES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Elige un proveedor válido.")
+    modelo = (ajustes.modelo or "").strip()
+    if not modelo or len(modelo) > 200:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Escribe el nombre del modelo.")
+
+    base_url = None
+    if proveedor == "compatible":
+        try:
+            base_url = await asyncio.to_thread(validar_base_url, ajustes.base_url or "")
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+    api_key = (ajustes.api_key or "").strip()
+    actual = leer_fila(supabase, user_id) or {}
+    if not api_key:
+        # Reusar la key guardada solo si es del mismo proveedor.
+        if actual.get("proveedor") == proveedor and actual.get("api_key_cifrada"):
+            api_key = descifrar(actual["api_key_cifrada"]) or ""
+        if not api_key:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Pega tu API key.")
+    if len(api_key) > 500:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "La API key es demasiado larga.")
+
+    # Prueba corta antes de guardar: si la key o el modelo no sirven, no se guarda.
+    prueba = ConfigPropia(proveedor=proveedor, modelo=modelo, api_key=api_key, base_url=base_url)
+    try:
+        await asyncio.to_thread(
+            texto_propio,
+            prueba,
+            [{"role": "user", "content": "Responde solo con la palabra: ok"}],
+            0.0,
+        )
+    except ErrorProveedor as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, f"No se pudo usar tu proveedor: {exc}."
+        ) from exc
+
+    fila = _guardar_fila(
+        supabase,
+        user_id,
+        {
+            "modo": "propio",
+            "proveedor": proveedor,
+            "modelo": modelo,
+            "base_url": base_url,
+            "api_key_cifrada": cifrar(api_key),
+            "api_key_ultimos4": api_key[-4:],
+        },
+    )
+    return _respuesta_ajustes(fila)
+
+
+@router.delete("/ajustes/key", response_model=AjustesIARespuesta)
+def borrar_key(
+    supabase_y_usuario: tuple = Depends(get_supabase_client),
+) -> AjustesIARespuesta:
+    supabase, user_id = supabase_y_usuario
+    fila = _guardar_fila(
+        supabase,
+        user_id,
+        {
+            "modo": "gratis",
+            "proveedor": None,
+            "modelo": None,
+            "base_url": None,
+            "api_key_cifrada": None,
+            "api_key_ultimos4": None,
+        },
+    )
+    return _respuesta_ajustes(fila)

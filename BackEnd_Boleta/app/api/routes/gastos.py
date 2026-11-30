@@ -6,7 +6,8 @@ from pydantic import ValidationError
 
 from app.api.dependencies import get_supabase_client
 from app.schemas.boleta import BoletaConfirmada
-from app.services.boletas import extraer_datos_boleta
+from app.services.ajustes_ia import config_propia
+from app.services.boletas import extraer_datos_boleta_con_ajustes
 
 router = APIRouter(prefix="/gastos", tags=["Gastos"])
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ async def procesar_boleta(
     file: UploadFile = File(...),
     auth_data=Depends(get_supabase_client),
 ):
-    _, user_id = auth_data
+    supabase, user_id = auth_data
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -37,8 +38,14 @@ async def procesar_boleta(
                 detail="La imagen seleccionada está vacía.",
             )
 
-        datos = await extraer_datos_boleta(image_bytes, file.content_type)
-        return {"datos_extraidos": datos.model_dump(mode="json")}
+        propio, aviso_ajustes = config_propia(supabase, user_id)
+        datos, aviso = await extraer_datos_boleta_con_ajustes(
+            image_bytes, file.content_type, propio
+        )
+        return {
+            "datos_extraidos": datos.model_dump(mode="json"),
+            "aviso_ia": aviso or aviso_ajustes,
+        }
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

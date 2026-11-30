@@ -1,7 +1,6 @@
 import { useEffect, useState, Fragment, useRef } from 'react';
 import {
   ActivityIndicator,
-  Dimensions,
   Modal,
   Platform,
   ScrollView,
@@ -11,7 +10,15 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
-import { LineChart } from 'react-native-chart-kit';
+import GraficoEstadoResultado, {
+  indicesTransferencias,
+  type CuentaGrafico,
+  type MovimientoGrafico,
+} from '@/components/GraficoEstadoResultado';
+import GraficoGastosPorGrupo, {
+  type MovimientoDesglose,
+  type SeleccionDesglose,
+} from '@/components/GraficoGastosPorGrupo';
 import SelectorFecha from '@/components/SelectorFecha';
 import type { User } from '@supabase/supabase-js';
 import { Redirect } from 'expo-router';
@@ -41,6 +48,7 @@ type TransactionDetail = {
   type: string | null;
   total: number | null;
   frequency: string | null;
+  accountId: string | null;
   account: string | null;
   accountType: string | null;
   bank: string | null;
@@ -62,7 +70,8 @@ type TransactionDetail = {
   }>;
 };
 
-type CuentaOpt = { id: number; nombre: string };
+type TipoFiltro = 'gasto' | 'ingreso' | 'transferencia';
+type CuentaOpt = { id: number; nombre: string; etiqueta: string };
 type CategoriaOpt = { id: number; nombre: string };
 type SubcatOpt = { id: number; nombre: string; categoryId: number };
 type EtiquetaOpt = { id: number; nombre: string; icono?: string | null };
@@ -198,6 +207,19 @@ function formatAmount(amount: number | null) {
   return formatChileanPesos(amount);
 }
 
+const NOMBRES_TIPO_CUENTA: Record<string, string> = {
+  efectivo: 'Efectivo',
+  debito: 'Débito',
+  credito: 'Crédito',
+  ahorro: 'Ahorro',
+};
+
+// La cuenta se identifica por tipo y banco (ej: "Débito · Mercado Pago"), no por su nombre.
+function etiquetaCuenta(t: Pick<TransactionDetail, 'accountType' | 'bank'>) {
+  const tipo = t.accountType ? NOMBRES_TIPO_CUENTA[t.accountType] ?? t.accountType : null;
+  return [tipo, t.bank].filter(Boolean).join(' · ') || 'Cuenta';
+}
+
 function groupRows(rows: DatabaseRow[], foreignKey: string) {
   const grouped = new Map<string, DatabaseRow[]>();
   for (const row of rows) {
@@ -216,79 +238,156 @@ export default function TransactionsScreen() {
   const [transactions, setTransactions] = useState<TransactionDetail[]>([]);
   const [vista, setVista] = useState<'movimientos' | 'resumen'>('movimientos');
 
-  // --- Lógica de Resumen Robusta ---
-  // 1. Obtener todas las fechas disponibles
-  const todasLasFechas = transactions
-    .map((t) => (t.date ? new Date(t.date).getTime() : Number.NaN))
-    .filter((v) => !Number.isNaN(v));
-  const minTime = todasLasFechas.length > 0 ? Math.min(...todasLasFechas) : new Date().getTime();
-  const maxTime = new Date().getTime();
-  
-  const primeraFecha = new Date(minTime);
-  const hoy = new Date();
-  
-  // 2. Crear rango de días completo
-  const diasEntre = Math.max(1, Math.floor((hoy.getTime() - primeraFecha.getTime()) / (1000 * 60 * 60 * 24)) + 1);
-  const serieAcumulada: number[] = [];
-  const labels: string[] = [];
-  
-  let saldoAcumulado = 0;
-  for (let i = 0; i < diasEntre; i++) {
-    const fechaIteracion = new Date(primeraFecha);
-    fechaIteracion.setDate(primeraFecha.getDate() + i);
-    // Comparación estricta de fecha YYYY-MM-DD
-    const fechaStr = fechaIteracion.toISOString().split('T')[0];
-    
-    // Sumar movimientos de este día específico
-    const movsDelDia = transactions.filter(t => t.date === fechaStr);
-    movsDelDia.forEach(t => {
-      saldoAcumulado += (t.type === 'ingreso' ? (t.total ?? 0) : -(t.total ?? 0));
-    });
-    
-    serieAcumulada.push(saldoAcumulado);
-    
-    // Labels legibles: mostrar inicio, fin y puntos intermedios
-    if (i === 0 || i === diasEntre - 1 || i % Math.max(1, Math.floor(diasEntre / 5)) === 0) {
-        labels.push(fechaStr.split('-')[2]); // Día
-    } else {
-        labels.push('');
-    }
+  const [cuentasGrafico, setCuentasGrafico] = useState<CuentaGrafico[]>([]);
+  const movimientosGrafico: MovimientoGrafico[] = transactions.map((t) => ({
+    fecha: t.date,
+    tipo: t.type,
+    total: t.total,
+    cuentaId: t.accountId,
+    comercio: t.merchant,
+  }));
+  const movimientosDesglose: MovimientoDesglose[] = transactions.map((t, i) => ({
+    ...movimientosGrafico[i],
+    categoria: t.category,
+    subcategoria: t.subcategory,
+    etiquetas: t.tags,
+    items: t.items.map((item) => ({
+      monto: item.price,
+      categoria: item.category,
+      subcategoria: item.subcategory,
+      etiquetas: item.tags,
+    })),
+  }));
+
+  // --- Filtros de Movimientos ---
+  const [filtrosAbiertos, setFiltrosAbiertos] = useState(false);
+  const [fDesde, setFDesde] = useState('');
+  const [fHasta, setFHasta] = useState('');
+  const [fTipo, setFTipo] = useState<TipoFiltro | null>(null);
+  const [fCuenta, setFCuenta] = useState<string | null>(null);
+  const [fCategoria, setFCategoria] = useState<string | null>(null);
+  // Clave "categoría|subcategoría": hay subcategorías con el mismo nombre en distintas categorías.
+  const [fSubcategoria, setFSubcategoria] = useState<string | null>(null);
+  const [fEtiquetas, setFEtiquetas] = useState<string[]>([]);
+
+  const idsTransferencias = new Set(
+    [...indicesTransferencias(movimientosGrafico)].map((i) => transactions[i].id)
+  );
+  const tipoDe = (t: TransactionDetail): TipoFiltro | null =>
+    idsTransferencias.has(t.id)
+      ? 'transferencia'
+      : t.type === 'gasto' || t.type === 'ingreso'
+        ? t.type
+        : null;
+  // Categoría/subcategoría/etiquetas de cada artículo (heredando las de la transacción si
+  // no tienen), o de la transacción si no tiene artículos con precio. Es el mismo reparto
+  // que usa el Desglose de gastos, para que al tocar una barra salgan los mismos movimientos.
+  // En los filtros, '' significa "sin categoría" / "sin etiqueta".
+  const clasificacionesDe = (t: TransactionDetail) =>
+    t.items.reduce((suma, item) => suma + (item.price ?? 0), 0) > 0
+      ? t.items.map((item) => ({
+          categoria: item.category ?? t.category,
+          subcategoria: item.category ? item.subcategory : item.subcategory ?? t.subcategory,
+          etiquetas: item.tags.length ? item.tags : t.tags,
+        }))
+      : [{ categoria: t.category, subcategoria: t.subcategory, etiquetas: t.tags }];
+
+  const opcionesCuenta = [
+    ...new Map(
+      transactions.flatMap((t) =>
+        t.accountId === null
+          ? []
+          : [[t.accountId, { id: t.accountId, nombre: etiquetaCuenta(t) }] as const]
+      )
+    ).values(),
+  ].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  const ordenarSinAlFinal = (a: string, b: string) =>
+    a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'es');
+  const opcionesCategoria = [
+    ...new Set(
+      transactions.flatMap((t) => clasificacionesDe(t).map((c) => c.categoria ?? ''))
+    ),
+  ].sort(ordenarSinAlFinal);
+  const opcionesSubcategoria = [
+    ...new Map(
+      transactions.flatMap((t) =>
+        clasificacionesDe(t).flatMap((c) =>
+          fCategoria === null || (c.categoria ?? '') === fCategoria
+            ? [
+                [
+                  `${c.categoria ?? ''}|${c.subcategoria ?? ''}`,
+                  {
+                    clave: `${c.categoria ?? ''}|${c.subcategoria ?? ''}`,
+                    nombre: c.subcategoria ?? 'Sin subcategoría',
+                    categoria: c.categoria,
+                    sin: !c.subcategoria,
+                  },
+                ] as const,
+              ]
+            : []
+        )
+      )
+    ).values(),
+  ].sort((a, b) => (a.sin !== b.sin ? (a.sin ? 1 : -1) : a.nombre.localeCompare(b.nombre, 'es')));
+  const opcionesEtiqueta = [
+    ...new Set(
+      transactions.flatMap((t) =>
+        clasificacionesDe(t).flatMap((c) => (c.etiquetas.length ? c.etiquetas : ['']))
+      )
+    ),
+  ].sort(ordenarSinAlFinal);
+
+  const filtrosActivos =
+    (fDesde ? 1 : 0) +
+    (fHasta ? 1 : 0) +
+    (fTipo ? 1 : 0) +
+    (fCuenta !== null ? 1 : 0) +
+    (fCategoria !== null ? 1 : 0) +
+    (fSubcategoria !== null ? 1 : 0) +
+    (fEtiquetas.length ? 1 : 0);
+
+  const scrollRef = useRef<ScrollView>(null);
+  // Al tocar una barra del Desglose: ver esos gastos en Movimientos con los filtros puestos.
+  function verMovimientosDeGrupo(seleccion: SeleccionDesglose) {
+    setFDesde(seleccion.desde);
+    setFHasta(seleccion.hasta);
+    setFTipo('gasto');
+    setFCuenta(null);
+    setFCategoria(seleccion.agrupacion === 'categoria' ? seleccion.clave : null);
+    setFSubcategoria(seleccion.agrupacion === 'subcategoria' ? seleccion.clave : null);
+    setFEtiquetas(seleccion.agrupacion === 'etiqueta' ? [seleccion.clave] : []);
+    setFiltrosAbiertos(true);
+    setVista('movimientos');
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
   }
 
-  // Dataset de puntos: valor solo en días con movimiento, null el resto.
-  // En web se apaga del todo porque chart-kit pega onPressIn/onClick a los círculos SVG
-  // (incluso al círculo táctil invisible de radio 14) y react-native-web lanza el warning
-  // "Unknown event handler property onPressIn".
-  const seriePuntos = serieAcumulada.map((val, i) => {
-    const fechaIteracion = new Date(primeraFecha);
-    fechaIteracion.setDate(primeraFecha.getDate() + i);
-    const fechaStr = fechaIteracion.toISOString().split('T')[0];
-    return transactions.some(t => t.date === fechaStr) ? val : null;
-  });
-  // calcHeight(null) devuelve 0 y esos días se pintarían como puntos pegados a la base:
-  // se ocultan por índice (hidePointsAtIndex solo afecta a los puntos, no a la línea).
-  const indicesPuntosVacios: number[] = [];
-  seriePuntos.forEach((val, i) => { if (val === null) indicesPuntosVacios.push(i); });
+  function limpiarFiltros() {
+    setFDesde('');
+    setFHasta('');
+    setFTipo(null);
+    setFCuenta(null);
+    setFCategoria(null);
+    setFSubcategoria(null);
+    setFEtiquetas([]);
+  }
 
-  const dataChart = {
-    labels: labels,
-    datasets: [
-      {
-        data: serieAcumulada,
-        strokeWidth: 2,
-        color: (opacity = 1) => `rgba(79, 70, 229, ${opacity})`,
-        withDots: false,
-      },
-      {
-        // Serie secundaria solo para los puntos donde hubo movimiento.
-        // Los null son placeholders ("sin punto ese día"): el tipo de la librería pide
-        // number[], pero en runtime getValidData() los filtra y hidePointsAtIndex
-        // asegura que no se dibuje nada en esos índices.
-        data: seriePuntos as number[],
-        withDots: Platform.OS !== 'web',
-      }
-    ],
-  };
+  const transaccionesFiltradas = transactions.filter((t) => {
+    const fecha = t.date?.slice(0, 10) ?? '';
+    if (fDesde && (!fecha || fecha < fDesde)) return false;
+    if (fHasta && (!fecha || fecha > fHasta)) return false;
+    if (fTipo && tipoDe(t) !== fTipo) return false;
+    if (fCuenta !== null && t.accountId !== fCuenta) return false;
+    if (fCategoria === null && fSubcategoria === null && !fEtiquetas.length) return true;
+    // Basta con que la transacción o alguno de sus artículos cumpla todos los filtros.
+    return clasificacionesDe(t).some(
+      (c) =>
+        (fCategoria === null || (c.categoria ?? '') === fCategoria) &&
+        (fSubcategoria === null ||
+          `${c.categoria ?? ''}|${c.subcategoria ?? ''}` === fSubcategoria) &&
+        (!fEtiquetas.length ||
+          fEtiquetas.some((e) => (e === '' ? c.etiquetas.length === 0 : c.etiquetas.includes(e))))
+    );
+  });
   const [transactionsLoading, setTransactionsLoading] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -402,7 +501,7 @@ export default function TransactionsScreen() {
         await Promise.all([
           supabase
             .from('cuentas')
-            .select('id, nombre')
+            .select('id, nombre, tipo, banco, saldo_actual')
             .eq('user_id', userId)
             .order('nombre'),
           supabase
@@ -434,8 +533,40 @@ export default function TransactionsScreen() {
             }
             return { id: record.id, nombre: record.nombre.trim() };
           })
-          .filter((item): item is CuentaOpt => item !== null);
-      setCuentaOptions(mapSimple(cuentaResult.data ?? []));
+          .filter((item): item is CategoriaOpt => item !== null);
+      setCuentaOptions(
+        ((cuentaResult.data ?? []) as DatabaseRow[])
+          .flatMap((row) => {
+            const id = readId(row, 'id');
+            return typeof id === 'number'
+              ? [
+                  {
+                    id,
+                    nombre: readText(row, 'nombre') ?? '',
+                    etiqueta: etiquetaCuenta({
+                      accountType: readText(row, 'tipo'),
+                      bank: readText(row, 'banco'),
+                    }),
+                  },
+                ]
+              : [];
+          })
+          .sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, 'es'))
+      );
+      setCuentasGrafico(
+        ((cuentaResult.data ?? []) as DatabaseRow[]).flatMap((row) => {
+          const id = readId(row, 'id');
+          return id === null
+            ? []
+            : [
+                {
+                  id: String(id),
+                  tipo: readText(row, 'tipo'),
+                  saldo: readAmount(row, 'saldo_actual'),
+                },
+              ];
+        })
+      );
       setCategoriaOptions(mapSimple(categoriaResult.data ?? []));
       const etiquetasCargadas = (tagResult.data ?? []).flatMap(
         (row): EtiquetaOpt[] => {
@@ -695,6 +826,10 @@ export default function TransactionsScreen() {
             type: readText(row, 'tipo'),
             total: readAmount(row, 'total'),
             frequency: readText(row, 'frecuencia'),
+            accountId:
+              readId(row, 'cuenta_id') === null
+                ? null
+                : String(readId(row, 'cuenta_id')),
             account: account ? readText(account, 'nombre') : null,
             accountType: account ? readText(account, 'tipo') : null,
             bank: account ? readText(account, 'banco') : null,
@@ -862,8 +997,8 @@ export default function TransactionsScreen() {
         : null
     );
     setECuentaId(
-      tx.account
-        ? (cuentaOptions.find((c) => c.nombre === tx.account)?.id ?? null)
+      tx.accountId !== null
+        ? (cuentaOptions.find((c) => String(c.id) === tx.accountId)?.id ?? null)
         : null
     );
     setETagIds(
@@ -1132,7 +1267,7 @@ export default function TransactionsScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView ref={scrollRef} contentContainerStyle={styles.container}>
       <Text style={styles.heading}>Transacciones</Text>
       <Text style={styles.subtitle} lightColor="#6b7280" darkColor="#9ca3af">
         Historial de movimientos de tu cuenta
@@ -1176,26 +1311,224 @@ export default function TransactionsScreen() {
           </View>
 
           {vista === 'resumen' ? (
-            <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
-              <Text style={styles.sectionTitle}>Estado de resultados</Text>
-              <LineChart
-                data={dataChart}
-                width={Dimensions.get('window').width - 40}
-                height={220}
-                chartConfig={{
-                  backgroundColor: '#1f2937',
-                  backgroundGradientFrom: '#1f2937',
-                  backgroundGradientTo: '#111827',
-                  color: (opacity = 1) => `rgba(79, 70, 229, ${opacity})`,
-                  labelColor: (opacity = 1) => `rgba(156, 163, 175, ${opacity})`,
-                }}
-                hidePointsAtIndex={indicesPuntosVacios}
-                bezier
-                style={{ marginVertical: 8, borderRadius: 16 }}
-              />
-            </View>
+            <>
+              {([
+                { modo: 'resultado', titulo: 'Estado de resultados' },
+                { modo: 'ingresos', titulo: 'Ingresos' },
+                { modo: 'gastos', titulo: 'Gastos' },
+              ] as const).map(({ modo, titulo }) => (
+                <View key={modo} style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+                  <Text style={styles.sectionTitle}>{titulo}</Text>
+                  <GraficoEstadoResultado
+                    modo={modo}
+                    movimientos={movimientosGrafico}
+                    cuentas={cuentasGrafico}
+                    colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
+                  />
+                </View>
+              ))}
+              <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+                <Text style={styles.sectionTitle}>Desglose de gastos</Text>
+                <GraficoGastosPorGrupo
+                  movimientos={movimientosDesglose}
+                  colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
+                  onSeleccionar={verMovimientosDeGrupo}
+                />
+              </View>
+            </>
           ) : (
-            transactions.map((transaction) => (
+            <>
+            <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+              <TouchableOpacity
+                accessibilityRole="button"
+                onPress={() => setFiltrosAbiertos((v) => !v)}
+                style={styles.filtrosHeader}
+              >
+                <Text style={styles.sectionTitle}>
+                  {filtrosAbiertos ? '▾' : '▸'} Filtros
+                  {filtrosActivos ? ` (${filtrosActivos})` : ''}
+                </Text>
+                <Text style={styles.filtrosConteo} lightColor="#6b7280" darkColor="#9ca3af">
+                  {transaccionesFiltradas.length} de {transactions.length}
+                </Text>
+              </TouchableOpacity>
+
+              {filtrosAbiertos ? (
+                <View lightColor="transparent" darkColor="transparent">
+                  <Text style={styles.filtroLabel} lightColor="#6b7280" darkColor="#9ca3af">
+                    Fecha
+                  </Text>
+                  <View style={styles.filtroFechas} lightColor="transparent" darkColor="transparent">
+                    {([
+                      { texto: 'Desde', valor: fDesde, cambiar: setFDesde },
+                      { texto: 'Hasta', valor: fHasta, cambiar: setFHasta },
+                    ] as const).map((campo) => (
+                      <View key={campo.texto} style={styles.filtroFecha} lightColor="transparent" darkColor="transparent">
+                        <Text style={styles.filtroSubLabel} lightColor="#6b7280" darkColor="#9ca3af">
+                          {campo.texto}
+                        </Text>
+                        <View style={styles.filtroFechaFila} lightColor="transparent" darkColor="transparent">
+                          <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
+                            <SelectorFecha
+                              valor={campo.valor}
+                              alCambiar={campo.cambiar}
+                              contenedorEstilo={inputBoxStyle}
+                              textoEstilo={{ color: inputColors.color }}
+                              accesibilidadLabel={`Fecha ${campo.texto.toLowerCase()}`}
+                            />
+                          </View>
+                          {campo.valor ? (
+                            <TouchableOpacity
+                              accessibilityLabel={`Quitar fecha ${campo.texto.toLowerCase()}`}
+                              onPress={() => campo.cambiar('')}
+                              style={styles.filtroQuitar}
+                            >
+                              <Text lightColor="#6b7280" darkColor="#9ca3af">✕</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+
+                  <Text style={styles.filtroLabel} lightColor="#6b7280" darkColor="#9ca3af">
+                    Tipo
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} style={styles.chipScroll}>
+                    {([
+                      { valor: null, texto: 'Todos' },
+                      { valor: 'gasto', texto: 'Gasto' },
+                      { valor: 'ingreso', texto: 'Ingreso' },
+                      { valor: 'transferencia', texto: 'Transferencia' },
+                    ] as const).map((o) => (
+                      <TouchableOpacity
+                        key={o.texto}
+                        onPress={() => setFTipo(o.valor)}
+                        style={[chipInactivo, fTipo === o.valor && styles.chipActivo]}
+                      >
+                        <Text style={[chipTextoInactivo, fTipo === o.valor ? styles.chipTextActivo : null]}>
+                          {o.texto}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+
+                  <Text style={styles.filtroLabel} lightColor="#6b7280" darkColor="#9ca3af">
+                    Cuenta
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} style={styles.chipScroll}>
+                    {[null, ...opcionesCuenta].map((cuenta) => {
+                      const id = cuenta?.id ?? null;
+                      const activo = fCuenta === id;
+                      return (
+                        <TouchableOpacity
+                          key={id ?? '__todas'}
+                          onPress={() => setFCuenta(id)}
+                          style={[chipInactivo, activo && styles.chipActivo]}
+                        >
+                          <Text style={[chipTextoInactivo, activo ? styles.chipTextActivo : null]}>
+                            {cuenta?.nombre ?? 'Todas'}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+
+                  <Text style={styles.filtroLabel} lightColor="#6b7280" darkColor="#9ca3af">
+                    Categoría
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} style={styles.chipScroll}>
+                    {[null, ...opcionesCategoria].map((categoria) => (
+                      <TouchableOpacity
+                        key={categoria ?? '__todas'}
+                        onPress={() => {
+                          setFCategoria(categoria);
+                          setFSubcategoria(null);
+                        }}
+                        style={[chipInactivo, fCategoria === categoria && styles.chipActivo]}
+                      >
+                        <Text style={[chipTextoInactivo, fCategoria === categoria ? styles.chipTextActivo : null]}>
+                          {categoria === null ? 'Todas' : categoria || 'Sin categoría'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+
+                  <Text style={styles.filtroLabel} lightColor="#6b7280" darkColor="#9ca3af">
+                    Subcategoría
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} style={styles.chipScroll}>
+                    {[null, ...opcionesSubcategoria].map((sub) => {
+                      const clave = sub?.clave ?? null;
+                      const activo = fSubcategoria === clave;
+                      return (
+                        <TouchableOpacity
+                          key={clave ?? '__todas'}
+                          onPress={() => setFSubcategoria(clave)}
+                          style={[chipInactivo, activo && styles.chipActivo]}
+                        >
+                          <Text style={[chipTextoInactivo, activo ? styles.chipTextActivo : null]}>
+                            {sub === null
+                              ? 'Todas'
+                              : fCategoria === null && sub.categoria
+                                ? `${sub.nombre} · ${sub.categoria}`
+                                : sub.nombre}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+
+                  <Text style={styles.filtroLabel} lightColor="#6b7280" darkColor="#9ca3af">
+                    Etiquetas
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} style={styles.chipScroll}>
+                    <TouchableOpacity
+                      onPress={() => setFEtiquetas([])}
+                      style={[chipInactivo, fEtiquetas.length === 0 && styles.chipActivo]}
+                    >
+                      <Text style={[chipTextoInactivo, fEtiquetas.length === 0 ? styles.chipTextActivo : null]}>
+                        Todas
+                      </Text>
+                    </TouchableOpacity>
+                    {opcionesEtiqueta.map((etiqueta) => {
+                      const activo = fEtiquetas.includes(etiqueta);
+                      return (
+                        <TouchableOpacity
+                          key={etiqueta || '__sin'}
+                          onPress={() =>
+                            setFEtiquetas((actual) =>
+                              activo ? actual.filter((e) => e !== etiqueta) : [...actual, etiqueta]
+                            )
+                          }
+                          style={[chipInactivo, activo && styles.chipActivo]}
+                        >
+                          <Text style={[chipTextoInactivo, activo ? styles.chipTextActivo : null]}>
+                            {etiqueta || 'Sin etiqueta'}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+
+                  {filtrosActivos ? (
+                    <TouchableOpacity onPress={limpiarFiltros} style={styles.filtroLimpiar}>
+                      <Text style={styles.filtroLimpiarTexto}>Limpiar filtros</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+
+            {transaccionesFiltradas.length === 0 ? (
+              <View style={styles.messageCard} lightColor="#ffffff" darkColor="#1f2937">
+                <Text style={styles.message} lightColor="#6b7280" darkColor="#9ca3af">
+                  Ningún movimiento coincide con los filtros.
+                </Text>
+              </View>
+            ) : null}
+
+            {transaccionesFiltradas.map((transaction) => (
           <View
             key={transaction.id}
             style={styles.card}
@@ -1319,7 +1652,8 @@ export default function TransactionsScreen() {
               </View>
             ) : null}
           </View>
-        ))
+        ))}
+            </>
       )}
         </>
       )}
@@ -1434,7 +1768,7 @@ export default function TransactionsScreen() {
                         eCuentaId === cuenta.id ? styles.chipTextActivo : null,
                       ]}
                     >
-                      {cuenta.nombre}
+                      {cuenta.etiqueta}
                     </Text>
                   </TouchableOpacity>
                 ))}
@@ -2033,6 +2367,53 @@ const styles = StyleSheet.create({
   chipRow: {
     flexDirection: 'row',
     gap: 8,
+  },
+  filtrosHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  filtrosConteo: {
+    fontSize: 13,
+  },
+  filtroLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 12,
+    marginBottom: 6,
+  },
+  filtroSubLabel: {
+    fontSize: 12,
+    marginBottom: 4,
+  },
+  filtroFechas: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  filtroFecha: {
+    flex: 1,
+    minWidth: 140,
+  },
+  filtroFechaFila: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  filtroQuitar: {
+    padding: 6,
+  },
+  filtroLimpiar: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#4f46e5',
+  },
+  filtroLimpiarTexto: {
+    color: '#ffffff',
+    fontWeight: '600',
   },
   chipScroll: {
     flexGrow: 0,

@@ -2,11 +2,12 @@
 
 Orden para el CHAT: GROQ (1.000/día) -> GEMINI (miles/día) -> OPENROUTER (router openrouter/free).
 El fallback de BOLETAS (Gemini -> OpenRouter Gemma) vive en servicios/boletas.py.
+Si el usuario configuró su propio proveedor (Mi cuenta), se usa antes que la cadena gratis.
 """
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -78,6 +79,25 @@ def texto_de_mensajes(mensajes) -> str:
         else:
             bloques.append("PREGUNTA DEL USUARIO:\n{}".format(contenido))
     return "\n\n".join(bloques)
+
+
+def generar_texto_con_ajustes(
+    mensajes, temperature: float = 0.3, propio=None
+) -> Tuple[str, Optional[str]]:
+    """(texto, aviso). Si el usuario tiene proveedor propio se usa primero; si falla,
+    se cae a la cadena gratis y aviso explica qué pasó con su key."""
+    if propio is None:
+        return generar_texto(mensajes, temperature), None
+
+    from app.services.proveedores import NOMBRES, ErrorProveedor, texto_propio
+
+    try:
+        return texto_propio(propio, mensajes, temperature), None
+    except ErrorProveedor as exc:
+        aviso = "Tu proveedor ({}) falló: {}. Se usaron los modelos gratis.".format(
+            NOMBRES.get(propio.proveedor, propio.proveedor), exc
+        )
+    return generar_texto(mensajes, temperature), aviso
 
 
 def generar_texto(mensajes, temperature: float = 0.3) -> str:

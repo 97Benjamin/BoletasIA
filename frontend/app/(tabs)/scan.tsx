@@ -178,6 +178,8 @@ export default function ScanReceiptScreen() {
   const [busy, setBusy] = useState(false);
   const [creatingOption, setCreatingOption] = useState<string | null>(null);
   const [error, setError] = useState('');
+  // Aviso del backend cuando el proveedor propio del usuario falló y se usaron los gratis.
+  const [avisoIA, setAvisoIA] = useState('');
   const [saved, setSaved] = useState<SavedReceipt | null>(null);
 
   async function chooseImage() {
@@ -408,6 +410,7 @@ export default function ScanReceiptScreen() {
       return;
     }
     setError('');
+    setAvisoIA('');
     setReview(null);
     setSaved(null);
     setBusy(true);
@@ -454,6 +457,8 @@ export default function ScanReceiptScreen() {
       }
 
       const receipt = payload.datos_extraidos;
+      const aviso = (payload as { aviso_ia?: unknown }).aviso_ia;
+      setAvisoIA(typeof aviso === 'string' ? aviso : '');
       const total = readAmount(receipt.total);
       if (total === null) throw new Error('El total extraído no es válido.');
 
@@ -879,6 +884,14 @@ export default function ScanReceiptScreen() {
               <Text style={styles.primaryButtonText}>Analizar boleta</Text>
             )}
           </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {avisoIA ? (
+        <View style={styles.errorCard} lightColor="#fffbeb" darkColor="#422006">
+          <Text style={styles.errorText} lightColor="#92400e" darkColor="#fcd34d">
+            ⚠️ {avisoIA}
+          </Text>
         </View>
       ) : null}
 

@@ -1,10 +1,12 @@
-"""Extracción de datos de boletas: cadena Gemini -> OpenRouter (Gemma)."""
+"""Extracción de datos de boletas: proveedor propio del usuario (si lo configuró)
+y luego la cadena gratis Gemini -> OpenRouter (Gemma)."""
 
 import os
 import json
 import base64
 import asyncio
 from pathlib import Path
+from typing import Optional, Tuple
 
 from dotenv import load_dotenv
 
@@ -172,6 +174,31 @@ async def _con_openrouter(image_bytes: bytes, mime_type: str) -> GastoRespuestaS
             raise RuntimeError(
                 "OpenRouter: " + _resumen_error(exc)
             ) from exc
+
+
+async def extraer_datos_boleta_con_ajustes(
+    image_bytes: bytes, mime_type: str, propio=None
+) -> Tuple[GastoRespuestaSchema, Optional[str]]:
+    """(datos, aviso). Con proveedor propio se intenta primero; si falla o su
+    respuesta no sirve, se usa la cadena gratis y aviso explica qué pasó."""
+    if propio is None:
+        return await extraer_datos_boleta(image_bytes, mime_type), None
+
+    from app.services.proveedores import NOMBRES, ErrorProveedor, imagen_propia
+
+    try:
+        texto = await asyncio.to_thread(
+            imagen_propia, propio, PROMPT_TEXTO, image_bytes, mime_type
+        )
+        try:
+            return GastoRespuestaSchema.model_validate(_extraer_json(texto)), None
+        except Exception as exc:  # noqa: BLE001
+            raise ErrorProveedor("la respuesta del modelo no tenía el formato esperado") from exc
+    except ErrorProveedor as exc:
+        aviso = "Tu proveedor ({}) falló: {}. Se usaron los modelos gratis.".format(
+            NOMBRES.get(propio.proveedor, propio.proveedor), exc
+        )
+    return await extraer_datos_boleta(image_bytes, mime_type), aviso
 
 
 async def extraer_datos_boleta(image_bytes: bytes, mime_type: str) -> GastoRespuestaSchema:
