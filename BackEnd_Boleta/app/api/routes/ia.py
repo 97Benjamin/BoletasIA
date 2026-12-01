@@ -35,11 +35,19 @@ LIMITE_TRANSACCIONES_CON_ARTICULOS = 30
 LIMITE_ARTICULOS_POR_TRANSACCION = 25
 
 INSTRUCCIONES = """
-Eres el asesor financiero personal de un usuario de la app BoletasIA.
+Eres el asesor financiero personal de un usuario de la app BitácoraFin.
 Responde SIEMPRE en español de Chile y en pesos chilenos.
 Importante con los números: los montos usan formato chileno, el punto es
 separador de miles (1.046 = mil cuarenta y seis) y la coma es decimal.
-BoletasIA registra transacciones y cada una puede tener ARTÍCULOS
+MUY IMPORTANTE SOBRE TOTALES:
+- Para cualquier total de un mes (cuánto gasté, cuánto ingresé, gasto por
+  categoría o por comercio) usa SIEMPRE la sección "RESUMEN POR MES": está
+  calculada con TODAS las transacciones del mes. Copia esos montos tal cual.
+- NUNCA sumes tú mismo la lista de "TRANSACCIONES RECIENTES": es solo una
+  muestra de los últimos movimientos y le faltan movimientos de cada mes.
+- "Este mes" es el mes de la FECHA DE HOY indicada en los datos; "el mes
+  pasado" es el anterior. Di siempre de qué mes hablas.
+BitácoraFin registra transacciones y cada una puede tener ARTÍCULOS
 (productos individuales con su precio y su propia categoría).
 La categoría de la transacción es una vista general de la compra; las
 categorías de los ARTÍCULOS dicen a qué es cada producto (ejemplo: la
@@ -113,14 +121,204 @@ def _es_transferencia(nombre_comercio) -> bool:
     tarjeta como "Pago Tarjeta · <cuenta>" / "Avance Tarjeta · <cuenta>".
     Ninguno de estos movimientos es un ingreso o gasto real.
     """
-    nombre = _texto(nombre_comercio).strip().lower()
-    if nombre.startswith("transferencia ") and "→" in nombre:
-        return True
-    return nombre.startswith(("pago tarjeta", "avance tarjeta"))
+    nombre = " ".join(_texto(nombre_comercio).split()).lower()
+    return nombre.startswith(("transferencia", "pago tarjeta", "avance tarjeta"))
+
+
+MESES_RESUMEN = 6
+NOMBRES_MES = [
+    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+    "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+]
+
+
+def _hoy_chile():
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("America/Santiago")).date()
+    except Exception:  # noqa: BLE001
+        return datetime.now(timezone.utc).date()
+
+
+def _nombre_mes(clave: str) -> str:
+    anio, mes = clave.split("-")
+    return f"{NOMBRES_MES[int(mes) - 1]} {anio}"
+
+
+def _traer_todo(consulta_base, tamano: int = 1000) -> list[dict]:
+    """Pagina una consulta de Supabase (que devuelve como máximo ~1000 filas por vez)."""
+    filas: list[dict] = []
+    desde = 0
+    while True:
+        lote = consulta_base().range(desde, desde + tamano - 1).execute().data or []
+        filas.extend(lote)
+        if len(lote) < tamano:
+            return filas
+        desde += tamano
+
+
+def _en_lotes(ids: list, tamano: int = 150):
+    for inicio in range(0, len(ids), tamano):
+        yield ids[inicio : inicio + tamano]
+
+
+def _ids_transferencias(filas: list[dict], comercios: dict) -> set:
+    """Mismas reglas que la app: por nombre del comercio o por par gasto+ingreso del
+    mismo comercio, día y monto en cuentas distintas."""
+    ids: set = set()
+    pares: dict[tuple, dict[str, list]] = {}
+    for fila in filas:
+        nombre = comercios.get(fila.get("comercio_id"), "")
+        if _es_transferencia(nombre):
+            ids.add(fila["id"])
+            continue
+        if not fila.get("comercio_id"):
+            continue
+        clave = (_texto(fila.get("fecha"))[:10], str(fila.get("total")), fila.get("comercio_id"))
+        grupo = pares.setdefault(clave, {"gasto": [], "ingreso": []})
+        if fila.get("tipo") in ("gasto", "ingreso"):
+            grupo[fila["tipo"]].append(fila)
+    for grupo in pares.values():
+        libres = list(grupo["ingreso"])
+        for gasto in grupo["gasto"]:
+            for indice, ingreso in enumerate(libres):
+                if ingreso.get("cuenta_id") != gasto.get("cuenta_id"):
+                    ids.add(gasto["id"])
+                    ids.add(ingreso["id"])
+                    libres.pop(indice)
+                    break
+    return ids
+
+
+def _resumen_por_mes(supabase, user_id: str) -> str:
+    """Totales de los últimos meses calculados con TODAS las transacciones (no solo
+    la muestra reciente). Reparte cada boleta por la categoría de sus artículos, igual
+    que el gráfico "Desglose de gastos" de la app."""
+    hoy = _hoy_chile()
+    anio, mes = hoy.year, hoy.month - (MESES_RESUMEN - 1)
+    while mes <= 0:
+        mes += 12
+        anio -= 1
+    desde = f"{anio}-{mes:02d}-01"
+
+    filas = _traer_todo(
+        lambda: supabase.table("transacciones")
+        .select("id,fecha,total,tipo,comercio_id,categoria_id,cuenta_id")
+        .eq("user_id", user_id)
+        .gte("fecha", desde)
+        .order("id")
+    )
+
+    comercio_ids = sorted({f["comercio_id"] for f in filas if f.get("comercio_id")})
+    comercios: dict = {}
+    for lote in _en_lotes(comercio_ids):
+        for r in supabase.table("comercios").select("id,nombre").in_("id", lote).execute().data or []:
+            comercios[r["id"]] = _texto(r.get("nombre"))
+
+    transferencias = _ids_transferencias(filas, comercios)
+    gastos = [f for f in filas if f.get("tipo") == "gasto" and f["id"] not in transferencias]
+    ingresos = [f for f in filas if f.get("tipo") == "ingreso" and f["id"] not in transferencias]
+
+    articulos: dict = defaultdict(list)
+    for lote in _en_lotes([f["id"] for f in gastos]):
+        for a in (
+            supabase.table("transaccion_items")
+            .select("transaccion_id,precio,categoria_id")
+            .in_("transaccion_id", lote)
+            .execute()
+            .data
+            or []
+        ):
+            articulos[a["transaccion_id"]].append(a)
+
+    categoria_ids = {f["categoria_id"] for f in gastos if f.get("categoria_id")}
+    for lista in articulos.values():
+        categoria_ids |= {a["categoria_id"] for a in lista if a.get("categoria_id")}
+    categorias: dict = {}
+    for lote in _en_lotes(sorted(categoria_ids)):
+        for r in supabase.table("categorias").select("id,nombre").in_("id", lote).execute().data or []:
+            categorias[r["id"]] = _texto(r.get("nombre"))
+
+    por_mes: dict[str, dict] = defaultdict(
+        lambda: {
+            "gasto": 0.0,
+            "ingreso": 0.0,
+            "n_gastos": 0,
+            "categorias": defaultdict(float),
+            "comercios": defaultdict(lambda: [0.0, 0]),
+            "transferencias": 0,
+        }
+    )
+    for fila in ingresos:
+        por_mes[_texto(fila.get("fecha"))[:7]]["ingreso"] += float(fila.get("total") or 0)
+    for fila in filas:
+        if fila["id"] in transferencias and fila.get("tipo") == "gasto":
+            por_mes[_texto(fila.get("fecha"))[:7]]["transferencias"] += 1
+    for fila in gastos:
+        datos = por_mes[_texto(fila.get("fecha"))[:7]]
+        total = float(fila.get("total") or 0)
+        datos["gasto"] += total
+        datos["n_gastos"] += 1
+        comercio = comercios.get(fila.get("comercio_id"), "Comercio sin nombre")
+        datos["comercios"][comercio][0] += total
+        datos["comercios"][comercio][1] += 1
+        lista = articulos.get(fila["id"], [])
+        suma_articulos = sum(float(a.get("precio") or 0) for a in lista)
+        cat_transaccion = fila.get("categoria_id")
+        if suma_articulos > 0:
+            for a in lista:
+                parte = float(a.get("precio") or 0) * total / suma_articulos
+                cat = a.get("categoria_id") or cat_transaccion
+                datos["categorias"][categorias.get(cat, "Sin categoría")] += parte
+        else:
+            datos["categorias"][categorias.get(cat_transaccion, "Sin categoría")] += total
+
+    lineas = [
+        f"RESUMEN POR MES (últimos {MESES_RESUMEN} meses, calculado con TODAS las "
+        "transacciones, SIN transferencias; usa SIEMPRE estos montos para totales):"
+    ]
+    claves = sorted(por_mes.keys(), reverse=True)
+    if not claves:
+        lineas.append("- sin movimientos en este período")
+    for clave in claves:
+        datos = por_mes[clave]
+        actual = " (MES ACTUAL, en curso)" if clave == hoy.strftime("%Y-%m") else ""
+        lineas.append(
+            f"* {_nombre_mes(clave)}{actual}: gastos {_pesos(datos['gasto'])} "
+            f"({datos['n_gastos']} gastos) · ingresos {_pesos(datos['ingreso'])} · "
+            f"resultado {_pesos(datos['ingreso'] - datos['gasto'])}"
+        )
+        if datos["categorias"]:
+            lineas.append(
+                "  Gasto por categoría: "
+                + "; ".join(
+                    f"{nombre} {_pesos(monto)}"
+                    for nombre, monto in sorted(datos["categorias"].items(), key=lambda i: -i[1])
+                )
+            )
+        if datos["comercios"]:
+            lineas.append(
+                "  Comercios con más gasto: "
+                + "; ".join(
+                    f"{nombre} {_pesos(monto)} ({int(veces)} {'compra' if veces == 1 else 'compras'})"
+                    for nombre, (monto, veces) in sorted(
+                        datos["comercios"].items(), key=lambda i: -i[1][0]
+                    )[:8]
+                )
+            )
+        if datos["transferencias"]:
+            lineas.append(
+                f"  Transferencias internas: {datos['transferencias']} (no son gasto ni ingreso)"
+            )
+    return "\n".join(lineas)
 
 
 def _construir_contexto(supabase, user_id: str) -> str:
-    secciones: list[str] = []
+    hoy = _hoy_chile()
+    secciones: list[str] = [
+        f"FECHA DE HOY: {hoy.isoformat()} (mes actual: {_nombre_mes(hoy.strftime('%Y-%m'))})."
+    ]
 
     cuentas = (
         supabase.table("cuentas")
@@ -245,7 +443,10 @@ def _construir_contexto(supabase, user_id: str) -> str:
         else:
             par["gasto"].append(fila)
 
-    detalle = ["TRANSACCIONES RECIENTES (más antiguas primero, hasta la más reciente):"]
+    detalle = [
+        f"TRANSACCIONES RECIENTES (solo las últimas {LIMITE_TRANSACCIONES}, más antiguas "
+        "primero; es una MUESTRA, NO la uses para calcular totales):"
+    ]
     transferencias_emitidas: set[tuple] = set()
     for fila in reversed(filas):
         comercio = comercios.get(fila.get("comercio_id"), "Comercio sin nombre")
@@ -302,70 +503,14 @@ def _construir_contexto(supabase, user_id: str) -> str:
                 detalle.append(f"  ... y {excedente} artículos más")
     secciones.append("\n".join(detalle))
 
-    por_mes_gasto: dict[str, float] = defaultdict(float)
-    por_mes_ingreso: dict[str, float] = defaultdict(float)
-    por_categoria: dict[str, float] = defaultdict(float)
-    por_comercio: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
-    transferencias_gasto: list[float] = []
-    for fila in filas:
-        monto = float(fila.get("total") or 0)
-        mes = _texto(fila.get("fecha"))[:7] or "desconocido"
-        tipo = _texto(fila.get("tipo"))
-        nombre_comercio = comercios.get(fila.get("comercio_id"), "Comercio sin nombre")
-        if _es_transferencia(nombre_comercio):
-            # Movimiento interno: NUNCA suma como gasto ni ingreso.
-            if tipo != "ingreso":
-                transferencias_gasto.append(monto)
-            continue
-        if tipo == "ingreso":
-            por_mes_ingreso[mes] += monto
-            continue
-        por_mes_gasto[mes] += monto
-        por_categoria[
-            categorias.get(fila.get("categoria_id"), "Sin categoría")
-        ] += monto
-        por_comercio[nombre_comercio][0] += monto
-        por_comercio[nombre_comercio][1] += 1
-
-    resumen = [
-        "RESUMENES (sobre las transacciones anteriores, SIN transferencias):",
-        "Gasto por mes (solo gastos reales):",
-    ]
-    resumen.extend(
-        f"- {mes}: {_pesos(monto)}" for mes, monto in sorted(por_mes_gasto.items())
-    )
-    if not por_mes_gasto:
-        resumen.append("- sin gastos reales registrados")
-    resumen.append("Ingreso por mes (solo ingresos reales):")
-    resumen.extend(
-        f"- {mes}: {_pesos(monto)}" for mes, monto in sorted(por_mes_ingreso.items())
-    )
-    if not por_mes_ingreso:
-        resumen.append("- sin ingresos reales registrados")
-    resumen.append("Gasto por categoría (solo gastos reales):")
-    resumen.extend(
-        f"- {nombre}: {_pesos(monto)}"
-        for nombre, monto in sorted(por_categoria.items(), key=lambda item: -item[1])
-    )
-    if not por_categoria:
-        resumen.append("- sin gastos reales registrados")
-    resumen.append("Comercios donde más gastaste (solo gastos reales):")
-    resumen.extend(
-        f"- {nombre}: {_pesos(total)} en {int(veces)} compras"
-        for nombre, (total, veces) in sorted(
-            por_comercio.items(), key=lambda item: -item[1][0]
-        )[:10]
-    )
-    if not por_comercio:
-        resumen.append("- sin gastos reales registrados")
-    if transferencias_gasto:
-        resumen.append(
-            "TRANSFERENCIAS ENTRE CUENTAS (movimientos internos, NO son gasto ni ingreso): "
-            f"{len(transferencias_gasto)} transferencias por "
-            f"{_pesos(sum(transferencias_gasto))} en total. "
-            "No las sumes como gasto ni ingreso."
+    try:
+        secciones.append(_resumen_por_mes(supabase, user_id))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ia] no se pudo calcular el resumen por mes: {exc}")
+        secciones.append(
+            "RESUMEN POR MES: no disponible en este momento. Si te piden totales, "
+            "avisa que no puedes calcularlos ahora."
         )
-    secciones.append("\n".join(resumen))
 
     # PRESUPUESTOS definidos por el usuario
     try:

@@ -388,6 +388,21 @@ export default function TransactionsScreen() {
           fEtiquetas.some((e) => (e === '' ? c.etiquetas.length === 0 : c.etiquetas.includes(e))))
     );
   });
+  // Totales de lo filtrado (las transferencias van aparte: no son gasto ni ingreso).
+  // Son montos completos de cada movimiento: al filtrar por categoría, una boleta con
+  // artículos de varias categorías suma entera.
+  const totalesFiltrados = transaccionesFiltradas.reduce(
+    (suma, t) => {
+      const tipo = tipoDe(t);
+      if (tipo === 'transferencia') {
+        if (t.type === 'gasto') suma.transferencia += t.total ?? 0;
+      } else if (tipo) {
+        suma[tipo] += t.total ?? 0;
+      }
+      return suma;
+    },
+    { gasto: 0, ingreso: 0, transferencia: 0 }
+  );
   const [transactionsLoading, setTransactionsLoading] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -1170,6 +1185,21 @@ export default function TransactionsScreen() {
   }
 
   function eliminarTransaccion(tx: TransactionDetail) {
+    // Borrar un ingreso le resta ese monto a la cuenta, que no puede quedar en negativo.
+    // Se revisa antes de borrar sus artículos/etiquetas, para no dejarlo a medias.
+    if (
+      tx.type === 'ingreso' &&
+      tx.accountBalance !== null &&
+      tx.total !== null &&
+      tx.accountBalance - tx.total < 0
+    ) {
+      setError(
+        `No se puede eliminar: la cuenta "${tx.account ?? 'sin nombre'}" quedaría en ${formatChileanPesos(
+          tx.accountBalance - tx.total
+        )}. Las cuentas no pueden quedar en negativo.`
+      );
+      return;
+    }
     confirmar(
       'Eliminar transacción',
       `¿Eliminar esta transacción${tx.merchant ? ` de "${tx.merchant}"` : ''}? Se borrarán también sus artículos y etiquetas.`,
@@ -1352,6 +1382,20 @@ export default function TransactionsScreen() {
                   {transaccionesFiltradas.length} de {transactions.length}
                 </Text>
               </TouchableOpacity>
+
+              <View style={styles.filtroTotales} lightColor="transparent" darkColor="transparent">
+                <Text style={styles.filtroTotal} lightColor="#b91c1c" darkColor="#f87171">
+                  Gastos {formatChileanPesos(totalesFiltrados.gasto)}
+                </Text>
+                <Text style={styles.filtroTotal} lightColor="#15803d" darkColor="#34d399">
+                  Ingresos {formatChileanPesos(totalesFiltrados.ingreso)}
+                </Text>
+                {totalesFiltrados.transferencia > 0 ? (
+                  <Text style={styles.filtroTotal} lightColor="#6b7280" darkColor="#9ca3af">
+                    Transferencias {formatChileanPesos(totalesFiltrados.transferencia)}
+                  </Text>
+                ) : null}
+              </View>
 
               {filtrosAbiertos ? (
                 <View lightColor="transparent" darkColor="transparent">
@@ -2375,6 +2419,17 @@ const styles = StyleSheet.create({
   },
   filtrosConteo: {
     fontSize: 13,
+  },
+  filtroTotales: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: 16,
+    rowGap: 4,
+    marginTop: 6,
+  },
+  filtroTotal: {
+    fontSize: 14,
+    fontWeight: '700',
   },
   filtroLabel: {
     fontSize: 13,
