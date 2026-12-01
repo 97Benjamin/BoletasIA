@@ -54,6 +54,14 @@ function RootLayoutNav() {
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
       <Stack>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="(auth)/login"
+          options={{ headerShown: false, title: 'Iniciar sesión · BitácoraFin' }}
+        />
+        <Stack.Screen
+          name="(auth)/register"
+          options={{ headerShown: false, title: 'Crear cuenta · BitácoraFin' }}
+        />
         <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
       </Stack>
     </ThemeProvider>

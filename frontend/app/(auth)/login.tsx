@@ -1,214 +1,195 @@
 import React, { useState } from 'react';
-import { 
-  StyleSheet, 
-  Text, 
-  TextInput, 
-  TouchableOpacity, 
-  View, 
-  Alert, 
-  ActivityIndicator, 
-  KeyboardAvoidingView, 
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
   Platform,
-  useColorScheme // 1. Hook para detectar el tema del dispositivo
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+
+import {
+  CaracteristicasAuth,
+  COLORES_AUTH as C,
+  FondoAuth,
+  MarcaAuth,
+  TarjetaAuth,
+} from '@/components/FondoAuth';
 import { supabase } from '../../src/services/supabase';
-import { useRouter } from 'expo-router';
 
 export default function AuthScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  // Error en la misma pantalla: Alert.alert no se muestra en la versión web.
+  const [error, setError] = useState('');
   const router = useRouter();
-
-  // 2. Detectamos si el sistema está en modo oscuro ('dark' o 'light')
-  const colorScheme = useColorScheme();
-  const isDarkMode = colorScheme === 'dark';
-
-  // 3. Definimos los colores dinámicos basados en el tema
-  const colors = {
-    background: isDarkMode ? '#111827' : '#f3f4f6',       // Fondo general
-    cardBackground: isDarkMode ? '#1f2937' : '#ffffff', // Fondo de la tarjeta
-    textMain: isDarkMode ? '#f9fafb' : '#1f2937',       // Texto principal
-    textSecondary: isDarkMode ? '#9ca3af' : '#6b7280',  // Subtítulos
-    inputBackground: isDarkMode ? '#374151' : '#f9fafb', // Fondo de inputs
-    inputBorder: isDarkMode ? '#4b5563' : '#e5e7eb',    // Bordes de inputs
-    inputText: isDarkMode ? '#ffffff' : '#1f2937',      // Texto dentro de inputs
-    placeholder: isDarkMode ? '#9ca3af' : '#9ca3af',    // Texto placeholder
-  };
+  const { creada } = useLocalSearchParams<{ creada?: string }>();
 
   async function handleSignIn() {
-    if (!email || !password) {
-      Alert.alert('Campos vacíos', 'Por favor ingresa tu correo y contraseña.');
+    if (!email.trim() || !password) {
+      setError('Ingresa tu correo y contraseña.');
       return;
     }
 
     setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    
-    if (error) {
-      Alert.alert('Error al iniciar sesión', error.message);
+    setError('');
+    const { error: signInError } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+
+    if (signInError) {
+      setError(
+        signInError.message === 'Invalid login credentials'
+          ? 'Correo o contraseña incorrectos.'
+          : signInError.message === 'Email not confirmed'
+            ? 'Confirma tu correo antes de iniciar sesión (revisa tu bandeja de entrada).'
+            : signInError.message
+      );
     } else {
       router.replace('/(tabs)');
     }
     setLoading(false);
   }
 
-  async function handleSignUp() {
-    if (!email || !password) {
-      Alert.alert('Campos vacíos', 'Por favor ingresa tu correo y contraseña para registrarte.');
-      return;
-    }
-
-    setLoading(true);
-    const { error } = await supabase.auth.signUp({ 
-      email, 
-      password,
-      options: {
-        data: { nombre: email.split('@')[0] }
-      }
-    });
-
-    if (error) {
-      Alert.alert('Error en el registro', error.message);
-    } else {
-      Alert.alert(
-        '¡Registro exitoso!', 
-        'Tu cuenta y perfil han sido creados correctamente. Ya puedes iniciar sesión.'
-      );
-    }
-    setLoading(false);
-  }
-
   return (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'} 
-      // 4. Aplicamos el color de fondo dinámico
-      style={[styles.container, { backgroundColor: colors.background }]}
-    >
-      {/* 5. Aplicamos colores dinámicos a la tarjeta y textos */}
-      <View style={[styles.card, { backgroundColor: colors.cardBackground }]}>
-        <Text style={[styles.title, { color: colors.textMain }]}>Control de Gastos</Text>
-        <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-          Gestiona tus boletas e inteligencia financiera
-        </Text>
-        
-        <View style={styles.inputContainer}>
-          <TextInput
-            style={[
-              styles.input, 
-              { 
-                backgroundColor: colors.inputBackground, 
-                borderColor: colors.inputBorder,
-                color: colors.inputText 
-              }
-            ]}
-            placeholder="Correo electrónico"
-            placeholderTextColor={colors.placeholder}
-            value={email}
-            onChangeText={setEmail}
-            autoCapitalize="none"
-            keyboardType="email-address"
-          />
-          
-          <View style={[
-            styles.passwordContainer, 
-            { 
-              backgroundColor: colors.inputBackground, 
-              borderColor: colors.inputBorder 
-            }
-          ]}>
-            <TextInput
-              style={[styles.passwordInput, { color: colors.inputText }]}
-              placeholder="Contraseña"
-              placeholderTextColor={colors.placeholder}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry={!showPassword}
-            />
-            <TouchableOpacity 
-              style={styles.eyeButton} 
-              onPress={() => setShowPassword(!showPassword)}
-            >
-              <Text style={styles.eyeButtonText}>
-                {showPassword ? 'Ocultar' : 'Ver'}
+    <View style={styles.pantalla}>
+      <FondoAuth />
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.flex}
+      >
+        <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
+          <MarcaAuth subtitulo="Tus finanzas personales, claras y al día" />
+
+          <TarjetaAuth>
+            <Text style={styles.titulo}>Iniciar sesión</Text>
+
+            {creada === '1' && !error ? (
+              <Text style={styles.exito}>
+                ¡Cuenta creada! Revisa tu correo para confirmarla y luego inicia sesión.
               </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+            ) : null}
 
-        {loading ? (
-          <ActivityIndicator size="large" color="#4f46e5" style={{ marginVertical: 20 }} />
-        ) : (
-          <View style={styles.buttonContainer}>
-            <TouchableOpacity style={styles.primaryButton} onPress={handleSignIn}>
-              <Text style={styles.primaryButtonText}>Iniciar Sesión</Text>
-            </TouchableOpacity>
+            <TextInput
+              style={styles.input}
+              placeholder="Correo electrónico"
+              placeholderTextColor={C.placeholder}
+              value={email}
+              onChangeText={setEmail}
+              autoCapitalize="none"
+              autoComplete="email"
+              keyboardType="email-address"
+            />
 
-            <TouchableOpacity style={styles.secondaryButton} onPress={() => router.push('/(auth)/register')}>
-              <Text style={styles.secondaryButtonText}>Registrarse</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-      </View>
-    </KeyboardAvoidingView>
+            <View style={styles.passwordContainer}>
+              <TextInput
+                style={styles.passwordInput}
+                placeholder="Contraseña"
+                placeholderTextColor={C.placeholder}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry={!showPassword}
+                autoComplete="password"
+                onSubmitEditing={() => void handleSignIn()}
+              />
+              <TouchableOpacity
+                style={styles.eyeButton}
+                onPress={() => setShowPassword(!showPassword)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.eyeButtonText}>{showPassword ? 'Ocultar' : 'Ver'}</Text>
+              </TouchableOpacity>
+            </View>
+
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+
+            <View style={styles.buttonContainer}>
+              <TouchableOpacity
+                style={[styles.primaryButton, loading && styles.deshabilitado]}
+                onPress={() => void handleSignIn()}
+                disabled={loading}
+                accessibilityRole="button"
+              >
+                {loading ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Iniciar sesión</Text>
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.secondaryButton}
+                onPress={() => router.push('/(auth)/register')}
+                disabled={loading}
+                accessibilityRole="button"
+              >
+                <Text style={styles.secondaryButtonText}>Crear una cuenta</Text>
+              </TouchableOpacity>
+            </View>
+          </TarjetaAuth>
+
+          <CaracteristicasAuth />
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  pantalla: {
     flex: 1,
+    backgroundColor: '#0f172a',
+  },
+  flex: {
+    flex: 1,
+  },
+  contenido: {
+    flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
-  card: {
-    width: '100%',
-    maxWidth: 400,
-    borderRadius: 16,
-    padding: 24,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 12,
-    elevation: 5,
-  },
-  title: {
-    fontSize: 26,
-    fontWeight: 'bold',
-    textAlign: 'center',
-    marginBottom: 8,
-  },
-  subtitle: {
-    fontSize: 14,
-    textAlign: 'center',
-    marginBottom: 24,
-  },
-  inputContainer: {
-    marginBottom: 20,
+  titulo: {
+    color: C.texto,
+    fontSize: 20,
+    fontWeight: '700',
+    marginBottom: 16,
   },
   input: {
     height: 50,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 16,
     fontSize: 16,
     marginBottom: 14,
+    backgroundColor: C.inputFondo,
+    borderColor: C.inputBorde,
+    color: C.texto,
   },
   passwordContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 12,
     height: 50,
     marginBottom: 14,
     paddingRight: 8,
+    backgroundColor: C.inputFondo,
+    borderColor: C.inputBorde,
   },
   passwordInput: {
     flex: 1,
     height: '100%',
     paddingHorizontal: 16,
     fontSize: 16,
+    color: C.texto,
   },
   eyeButton: {
     paddingHorizontal: 10,
@@ -216,42 +197,56 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   eyeButtonText: {
-    color: '#818cf8', // Un tono de índigo ligeramente más claro para que resalte bien en modo oscuro
+    color: C.acento,
     fontWeight: '600',
     fontSize: 14,
   },
+  exito: {
+    color: C.exito,
+    fontSize: 13,
+    marginBottom: 14,
+  },
+  error: {
+    color: C.error,
+    fontSize: 13,
+    marginBottom: 12,
+  },
   buttonContainer: {
     gap: 12,
+    marginTop: 6,
   },
   primaryButton: {
-    backgroundColor: '#4f46e5',
+    backgroundColor: C.primario,
     height: 50,
-    borderRadius: 10,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#4f46e5',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
+    shadowColor: C.primario,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
     elevation: 3,
   },
   primaryButtonText: {
     color: '#ffffff',
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   secondaryButton: {
     backgroundColor: 'transparent',
-    borderColor: '#4f46e5',
+    borderColor: '#475569',
     borderWidth: 1.5,
     height: 50,
-    borderRadius: 10,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
   },
   secondaryButtonText: {
-    color: '#818cf8', // Coherente con el botón "Ver/Ocultar"
+    color: '#e2e8f0',
     fontSize: 16,
     fontWeight: '600',
+  },
+  deshabilitado: {
+    opacity: 0.7,
   },
 });
