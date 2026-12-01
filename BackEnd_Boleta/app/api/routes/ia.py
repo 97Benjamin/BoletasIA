@@ -687,9 +687,9 @@ async def consultar(
 # La API key solo entra por PUT y se guarda cifrada; nunca se devuelve.
 
 MODELOS_SUGERIDOS = {
-    "gemini": "gemini-2.5-flash",
+    "gemini": "gemini-3.6-flash",
     "openai": "gpt-4.1-mini",
-    "anthropic": "claude-sonnet-4-5",
+    "anthropic": "claude-sonnet-5-5",
     "openrouter": "google/gemini-2.5-flash",
     "groq": "meta-llama/llama-4-scout-17b-16e-instruct",
     "compatible": "",

@@ -76,7 +76,11 @@ def _mensaje_error(exc: Exception, cfg: ConfigPropia) -> str:
     if status == 402:
         return "la cuenta del proveedor no tiene saldo"
     if status == 404:
-        return f'el modelo "{cfg.modelo}" no existe o tu key no tiene acceso'
+        disponibles = listar_modelos(cfg)
+        sugerencia = (
+            ". Modelos disponibles con tu key: " + ", ".join(disponibles) if disponibles else ""
+        )
+        return f'el modelo "{cfg.modelo}" no existe o tu key no tiene acceso{sugerencia}'
     if status == 429:
         return "se alcanzó el límite de uso o no queda saldo"
     if status is not None and status >= 500:
@@ -123,17 +127,54 @@ def _mensajes_anthropic(mensajes):
     return "\n\n".join(sistema), turnos
 
 
+def _headers_anthropic(cfg: ConfigPropia) -> dict:
+    return {
+        "x-api-key": cfg.api_key,
+        "anthropic-version": _ANTHROPIC_VERSION,
+        "content-type": "application/json",
+    }
+
+
+def listar_modelos(cfg: ConfigPropia, maximo: int = 10) -> list[str]:
+    """Modelos que la key del usuario puede usar (para sugerirlos si el elegido no existe).
+    Si el proveedor no lo permite o falla, devuelve una lista vacía."""
+    try:
+        if cfg.proveedor == "anthropic":
+            respuesta = httpx.get(
+                "https://api.anthropic.com/v1/models",
+                headers=_headers_anthropic(cfg),
+                params={"limit": maximo},
+                timeout=20.0,
+            )
+            respuesta.raise_for_status()
+            return [m["id"] for m in respuesta.json().get("data", []) if m.get("id")][:maximo]
+        if cfg.proveedor == "gemini":
+            from google import genai
+
+            nombres = []
+            for modelo in genai.Client(api_key=cfg.api_key).models.list():
+                nombre = (getattr(modelo, "name", "") or "").removeprefix("models/")
+                acciones = getattr(modelo, "supported_actions", None) or []
+                if nombre and (not acciones or "generateContent" in acciones):
+                    nombres.append(nombre)
+            return sorted(nombres, reverse=True)[:maximo]
+        ids = [m.id for m in _cliente_openai(cfg).models.list().data]
+        return sorted(ids, reverse=True)[:maximo]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _post_anthropic(cfg: ConfigPropia, cuerpo: dict) -> str:
+    cuerpo = {"model": cfg.modelo, "max_tokens": 16000, **cuerpo}
     respuesta = httpx.post(
-        _ANTHROPIC_URL,
-        headers={
-            "x-api-key": cfg.api_key,
-            "anthropic-version": _ANTHROPIC_VERSION,
-            "content-type": "application/json",
-        },
-        json={"model": cfg.modelo, "max_tokens": 4096, **cuerpo},
-        timeout=_TIMEOUT,
+        _ANTHROPIC_URL, headers=_headers_anthropic(cfg), json=cuerpo, timeout=_TIMEOUT
     )
+    # Algunos modelos con razonamiento no aceptan "temperature": se reintenta sin ella.
+    if respuesta.status_code == 400 and "temperature" in respuesta.text.lower():
+        cuerpo.pop("temperature", None)
+        respuesta = httpx.post(
+            _ANTHROPIC_URL, headers=_headers_anthropic(cfg), json=cuerpo, timeout=_TIMEOUT
+        )
     respuesta.raise_for_status()
     datos = respuesta.json()
     return "".join(
