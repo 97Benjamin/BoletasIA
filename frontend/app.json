@@ -1,18 +1,18 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "BitácoraFin",
     "slug": "frontend",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "frontend",
+    "scheme": "bitacorafin",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#0f172a",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -22,12 +22,16 @@
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO"
       ],
-      "package": "com.anonymous.frontend"
+      "package": "cl.bitacorafin.app"
     },
     "web": {
       "bundler": "metro",
       "output": "static",
-      "favicon": "./assets/images/favicon.png"
+      "favicon": "./assets/images/favicon.png",
+      "name": "BitácoraFin",
+      "shortName": "BitácoraFin",
+      "themeColor": "#0f172a",
+      "backgroundColor": "#0f172a"
     },
     "plugins": [
       "./plugins/withNetworkSecurityConfig",
@@ -44,7 +48,8 @@
         {
           "image": "./assets/images/splash-icon.png",
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff"
+          "imageWidth": 220,
+          "backgroundColor": "#0f172a"
         }
       ],
       "@react-native-community/datetimepicker"

@@ -1,0 +1,40 @@
+# Blueprint de Render para publicar el frontend web de BitácoraFin como sitio estático.
+# El backend (FastAPI) sigue configurado aparte en Render; este archivo no lo modifica.
+services:
+  - type: web
+    name: bitacorafin
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npx expo export -p web
+    staticPublishPath: dist
+    envVars:
+      # Se incrusta en la app al compilar: si cambia, hay que volver a desplegar.
+      - key: EXPO_PUBLIC_API_URL
+        value: https://boletasia.onrender.com
+    routes:
+      # Expo genera un .html por pantalla: /two -> two.html, etc. (al recargar no da 404).
+      - type: rewrite
+        source: /scan
+        destination: /scan.html
+      - type: rewrite
+        source: /two
+        destination: /two.html
+      - type: rewrite
+        source: /ia
+        destination: /ia.html
+      - type: rewrite
+        source: /ingresos-gastos
+        destination: /ingresos-gastos.html
+      - type: rewrite
+        source: /login
+        destination: /login.html
+      - type: rewrite
+        source: /register
+        destination: /register.html
+      - type: rewrite
+        source: /modal
+        destination: /modal.html
+      # Cualquier otra ruta: la app decide (pantalla no encontrada o redirección).
+      - type: rewrite
+        source: /*
+        destination: /index.html
