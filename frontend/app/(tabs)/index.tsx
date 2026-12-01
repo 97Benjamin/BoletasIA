@@ -1266,24 +1266,38 @@ export default function AccountScreen() {
       // La cuenta ya no se nombra a mano: se identifica por tipo y banco. Igual se guarda
       // un nombre derivado ("Débito · Banco de Chile") porque otras pantallas lo leen.
       const nombreTipo = newTipo === 'credito' ? 'Crédito' : newTipo === 'ahorro' ? 'Ahorro' : newTipo === 'debito' ? 'Débito' : 'Efectivo';
-      const nombreFinal = newBanco.trim() ? `${nombreTipo} · ${newBanco.trim()}` : nombreTipo;
-      const { error } = await supabase.from('cuentas').insert({
+      // El efectivo no tiene banco.
+      const banco = newTipo === 'efectivo' ? '' : newBanco.trim();
+      const nombreFinal = banco ? `${nombreTipo} · ${banco}` : nombreTipo;
+      const nuevaCuenta = {
         user_id: user.id,
         nombre: nombreFinal,
         tipo: newTipo,
-        banco: newBanco.trim() ? newBanco.trim() : null,
+        banco: banco || null,
         ...(newTipo === 'credito'
           ? { saldo_actual: cupo, cupo, dia_corte: diaCorte, dia_pago: diaPago }
           : newTipo === 'ahorro'
             ? { saldo_actual: 0, tasa_crecimiento: (tasaCrecimiento !== null ? tasaCrecimiento : null) }
             : {}),
-      });
+      };
+      let { error } = await supabase.from('cuentas').insert(nuevaCuenta);
+      if (error?.message.includes('cuentas_user_id_fkey')) {
+        // Usuario sin fila en perfiles (se registró con confirmación por correo, antes del
+        // trigger que la crea): se crea ahora, con la sesión ya iniciada, y se reintenta.
+        const nombrePerfil =
+          (typeof user.user_metadata?.nombre === 'string' && user.user_metadata.nombre.trim()) ||
+          (user.email ?? '').split('@')[0];
+        await supabase
+          .from('perfiles')
+          .upsert({ id: user.id, email: user.email, nombre: nombrePerfil }, { onConflict: 'id' });
+        ({ error } = await supabase.from('cuentas').insert(nuevaCuenta));
+      }
       if (error) {
         setAccountsError(
           error.message.includes('row-level security')
-            ? `No se pudo crear la cuenta (permisos): ${error.message} Ejecuta el SQL de supabase/migrations/20261020000000_perfil_cuentas_avatares.sql en el editor SQL de Supabase.`
-            : error.message.includes('foreign key')
-              ? `Datos de la cuenta inválidos: ${error.message}`
+            ? 'No tienes permiso para crear la cuenta. Cierra sesión y vuelve a entrar.'
+            : error.message.includes('cuentas_user_id_fkey')
+              ? 'Tu perfil aún no está listo, así que no se pudo crear la cuenta. Avísale al administrador de la app.'
               : `No se pudo crear la cuenta: ${error.message}`
         );
         return;
@@ -2386,18 +2400,7 @@ export default function AccountScreen() {
 
       {addingAccount ? (
         <View style={styles.addCard} lightColor="#ffffff" darkColor="#1f2937">
-          <TextInput
-            style={inputStyle}
-            value={newBanco}
-            onChangeText={setNewBanco}
-            placeholder="Banco (ej: Banco de Chile) — opcional"
-            placeholderTextColor={
-              colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
-            }
-            autoCapitalize="sentences"
-            onSubmitEditing={() => void handleAddAccount()}
-          />
-          <Text style={styles.tipoEtiqueta}>Tipo de cuenta</Text>
+          <Text style={[styles.tipoEtiqueta, { marginTop: 0 }]}>Tipo de cuenta</Text>
           <View style={styles.tipoFila}>
             {TIPOS_CUENTA.map((tipo) => {
               const activo = newTipo === tipo;
@@ -2406,7 +2409,11 @@ export default function AccountScreen() {
                   key={tipo}
                   accessibilityRole="button"
                   accessibilityState={{ selected: activo }}
-                  onPress={() => setNewTipo(tipo)}
+                  onPress={() => {
+                    setNewTipo(tipo);
+                    // El efectivo no tiene banco.
+                    if (tipo === 'efectivo') setNewBanco('');
+                  }}
                   disabled={accountSaving}
                   style={
                     activo
@@ -2439,6 +2446,19 @@ export default function AccountScreen() {
               );
             })}
           </View>
+          {newTipo !== 'efectivo' ? (
+            <TextInput
+              style={inputStyle}
+              value={newBanco}
+              onChangeText={setNewBanco}
+              placeholder="Banco (ej: Banco de Chile) — opcional"
+              placeholderTextColor={
+                colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
+              }
+              autoCapitalize="sentences"
+              onSubmitEditing={() => void handleAddAccount()}
+            />
+          ) : null}
           {newTipo === 'ahorro' ? (
             <View style={styles.creditoCampos}>
               <TextInput

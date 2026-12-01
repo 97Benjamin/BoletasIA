@@ -57,42 +57,16 @@ export default function RegisterScreen() {
     setError('');
     setLoading(true);
     try {
-      // 1) Signup con Supabase Auth (como tu receta: POST REST + confirm email)
+      // El perfil lo crea la base de datos al registrarse (trigger crear_perfil_al_registrarse)
+      // y las etiquetas por defecto se crean en Mi cuenta al primer ingreso: con la
+      // confirmación por correo activa aquí todavía no hay sesión para escribir datos.
       const { data, error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
         options: { data: { nombre: nombre.trim() } },
       });
       if (error) { setError(mensajeErrorRegistro(error.message)); setLoading(false); return; }
-      const userId = data.user?.id;
-      if (!userId) { setError('No se creó la cuenta. Intenta de nuevo.'); setLoading(false); return; }
-
-      // 2) Confirmar email (como haces para pruebas: UPDATE auth.users + INSERT perfiles)
-      // Nota: en este flujo por web el usuario recibirá el correo de confirmación.
-      // Para el entorno de prueba local, confirmamos inmediatamente con REST.
-      const anonKey = (supabase as any).supabaseKey || '';
-      // No usamos REST directo aquí; confiamos en que el usuario confirma por correo.
-      // Pero sí creamos el perfil inmediatamente (como tu receta manual) para que pueda
-      // entrar directo tras confirmar.
-
-      // 3) Insertar perfil (como tu receta con el usuario prueba)
-      const { error: perfilErr } = await supabase.from('perfiles').insert({
-        id: userId,
-        email: email.trim(),
-        nombre: nombre.trim(),
-      });
-      if (perfilErr && !perfilErr.message?.includes('duplicate')) {
-        console.warn('[registro] perfil:', perfilErr.message);
-      }
-
-      // 4) Etiquetas de fábrica y cuenta básica (como haces tras un nuevo registro)
-      const { error: tagErr } = await supabase.from('etiquetas').insert([
-        { user_id: userId, nombre: 'Gasto hormiga', icono: '🐜' },
-        { user_id: userId, nombre: 'Gastos básicos', icono: '🏠' },
-      ]).select();
-      if (tagErr && !tagErr.message?.includes('duplicate') && !tagErr.message?.includes('23505')) {
-        console.warn('[registro] etiquetas:', tagErr.message);
-      }
+      if (!data.user?.id) { setError('No se creó la cuenta. Intenta de nuevo.'); setLoading(false); return; }
 
       // Si Supabase no exige confirmar el correo, el registro ya deja la sesión abierta.
       if (data.session) {
