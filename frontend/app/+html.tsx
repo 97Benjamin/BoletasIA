@@ -13,7 +13,13 @@ export default function Root({ children }: { children: ReactNode }) {
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
         <title>BitácoraFin</title>
-        <meta name="description" content="BitácoraFin: tus finanzas personales, con boletas que se leen solas." />
+        <meta name="description" content="Tus finanzas personales, claras y al día" />
+        <meta property="og:title" content="BitácoraFin" />
+        <meta property="og:description" content="Tus finanzas personales, claras y al día" />
+        <meta property="og:type" content="website" />
+        <meta property="og:url" content="https://bitacorafin.onrender.com" />
+        <meta property="og:image" content="https://bitacorafin.onrender.com/apple-touch-icon.png" />
+        <meta name="twitter:card" content="summary" />
         <meta name="theme-color" content="#0f172a" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
