@@ -23,7 +23,14 @@ import { formatChileanPesos } from '@/src/utils/currency';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
 
-type CuentaOpt = { id: number; nombre: string; tipo: string | null; banco: string | null };
+type CuentaOpt = {
+  id: number;
+  nombre: string;
+  tipo: string | null;
+  banco: string | null;
+  // saldo_actual (en tarjetas de crédito: cupo disponible)
+  saldo: number | null;
+};
 function chipTexto(c: CuentaOpt) {
   const tipoLbl = c.tipo === 'debito' ? 'Débito' : c.tipo === 'credito' ? 'Crédito' : c.tipo === 'ahorro' ? 'Ahorro' : c.tipo === 'efectivo' ? 'Efectivo' : c.tipo || 'Cuenta';
   return (c.banco ? tipoLbl + ' · ' + c.banco : tipoLbl);
@@ -257,7 +264,7 @@ export default function IngresosGastosScreen() {
         await Promise.all([
           supabase
             .from('cuentas')
-            .select('id, nombre, tipo, banco')
+            .select('id, nombre, tipo, banco, saldo_actual')
             .eq('user_id', userId)
             .order('nombre'),
           supabase
@@ -293,6 +300,7 @@ export default function IngresosGastosScreen() {
             nombre: unknown;
             tipo: unknown;
             banco: unknown;
+            saldo_actual: unknown;
           };
           if (
             typeof record.id !== 'number' ||
@@ -306,6 +314,12 @@ export default function IngresosGastosScreen() {
               nombre: record.nombre.trim(),
               tipo: typeof record.tipo === 'string' ? record.tipo : null,
               banco: typeof record.banco === 'string' ? record.banco.trim() || null : null,
+              saldo:
+                record.saldo_actual === null || record.saldo_actual === undefined
+                  ? null
+                  : Number.isFinite(Number(record.saldo_actual))
+                    ? Number(record.saldo_actual)
+                    : null,
             },
           ];
         }
@@ -627,6 +641,17 @@ export default function IngresosGastosScreen() {
       );
   }
 
+  // Las cuentas no pueden quedar en negativo (la base de datos también lo impide):
+  // se avisa antes de intentar guardar. Devuelve el mensaje de error o null.
+  function errorSaldo(cuentaId: number | null, monto: number): string | null {
+    const cuenta = cuentaOptions.find((c) => c.id === cuentaId);
+    if (!cuenta || cuenta.saldo === null || monto <= cuenta.saldo) return null;
+    const esCredito = cuenta.tipo === 'credito';
+    return `${esCredito ? 'Cupo' : 'Saldo'} insuficiente en "${cuenta.nombre}": ${
+      esCredito ? 'quedan' : 'tiene'
+    } ${formatChileanPesos(Math.max(cuenta.saldo, 0))} disponibles. Las cuentas no pueden quedar en negativo.`;
+  }
+
   async function confirmarPendiente() {
     if (!user || !pendiente || pSaving) return;
     const monto = inputAmount(limpiarMontoParaEstado(pMonto));
@@ -639,6 +664,13 @@ export default function IngresosGastosScreen() {
         'Este recurrente no tiene cuenta: edítalo en la lista y elige una.'
       );
       return;
+    }
+    if (pendiente.rec.tipo === 'gasto') {
+      const sinSaldo = errorSaldo(pendiente.rec.cuentaId, monto);
+      if (sinSaldo) {
+        setError(sinSaldo);
+        return;
+      }
     }
     setPSaving(true);
     setError('');
@@ -931,6 +963,14 @@ export default function IngresosGastosScreen() {
       }
       if (qCuentaId === qCuentaDestinoId) {
         setError('La cuenta de origen y la de destino deben ser distintas.');
+        return;
+      }
+    }
+    // Gasto o salida de una transferencia: la cuenta no puede quedar en negativo.
+    if (esGasto || esTransferencia) {
+      const sinSaldo = errorSaldo(qCuentaId, monto);
+      if (sinSaldo) {
+        setError(sinSaldo);
         return;
       }
     }

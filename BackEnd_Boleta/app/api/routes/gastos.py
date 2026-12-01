@@ -182,7 +182,7 @@ def confirmar_boleta(
 
     account_rows = (
         supabase.table("cuentas")
-        .select("id")
+        .select("id,nombre,tipo,saldo_actual")
         .eq("id", boleta.cuenta_id)
         .eq("user_id", user_id)
         .execute()
@@ -191,6 +191,22 @@ def confirmar_boleta(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Selecciona una cuenta válida perteneciente a tu usuario.",
+        )
+
+    # Las cuentas no pueden quedar en negativo (la base de datos también lo impide).
+    cuenta = account_rows.data[0]
+    saldo = cuenta.get("saldo_actual")
+    if saldo is not None and float(boleta.total) > float(saldo):
+        es_credito = cuenta.get("tipo") == "credito"
+        disponible = f"${max(float(saldo), 0):,.0f}".replace(",", ".")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f'{"Cupo" if es_credito else "Saldo"} insuficiente en '
+                f'"{cuenta.get("nombre") or "la cuenta"}": '
+                f'{"quedan" if es_credito else "tiene"} {disponible} disponibles. '
+                "Las cuentas no pueden quedar en negativo."
+            ),
         )
 
     commerce_rows = (
@@ -281,6 +297,12 @@ def confirmar_boleta(
                     "No se pudo limpiar la transacción incompleta %s",
                     transaction_id,
                 )
+        mensaje = str(getattr(exc, "message", "") or exc)
+        if "insuficiente" in mensaje:
+            # Rechazo del trigger cuentas_saldo_no_negativo (saldo cambió entre medio).
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=mensaje
+            ) from exc
         logger.exception("No se pudo guardar la boleta confirmada")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
