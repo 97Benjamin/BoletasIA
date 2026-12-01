@@ -8,6 +8,24 @@ import { useRouter } from 'expo-router';
 import { COLORES_AUTH as C, FondoAuth, MarcaAuth, TarjetaAuth } from '@/components/FondoAuth';
 import { supabase } from '../../src/services/supabase';
 
+// Errores de Supabase Auth en español y con una salida para el usuario.
+function mensajeErrorRegistro(mensaje: string) {
+  const texto = mensaje.toLowerCase();
+  if (texto.includes('rate limit')) {
+    return 'Se alcanzó el límite de correos de confirmación por ahora. Intenta de nuevo en un rato.';
+  }
+  if (texto.includes('already registered') || texto.includes('already exists')) {
+    return 'Ya existe una cuenta con ese correo. Inicia sesión o usa otro correo.';
+  }
+  if (texto.includes('password')) {
+    return `La contraseña no cumple los requisitos: ${mensaje}`;
+  }
+  if (texto.includes('invalid') && texto.includes('email')) {
+    return 'El correo no es válido.';
+  }
+  return `No se pudo crear la cuenta: ${mensaje}`;
+}
+
 export default function RegisterScreen() {
   const [nombre, setNombre] = useState('');
   const [email, setEmail] = useState('');
@@ -45,7 +63,7 @@ export default function RegisterScreen() {
         password,
         options: { data: { nombre: nombre.trim() } },
       });
-      if (error) { setError(`No se pudo crear la cuenta: ${error.message}`); setLoading(false); return; }
+      if (error) { setError(mensajeErrorRegistro(error.message)); setLoading(false); return; }
       const userId = data.user?.id;
       if (!userId) { setError('No se creó la cuenta. Intenta de nuevo.'); setLoading(false); return; }
 
@@ -76,6 +94,11 @@ export default function RegisterScreen() {
         console.warn('[registro] etiquetas:', tagErr.message);
       }
 
+      // Si Supabase no exige confirmar el correo, el registro ya deja la sesión abierta.
+      if (data.session) {
+        router.replace('/(tabs)');
+        return;
+      }
       Alert.alert(
         '¡Cuenta creada!',
         'Revisa tu correo para confirmar el registro. Después inicia sesión con el mismo correo y contraseña.'
