@@ -428,6 +428,8 @@ export default function TransactionsScreen() {
   const [eTagIds, setETagIds] = useState<number[]>([]);
   const [eSaving, setESaving] = useState('');
   const [eMessage, setEMessage] = useState('');
+  // Errores al eliminar desde el modal de edición (se muestran dentro del modal).
+  const [eDeleteError, setEDeleteError] = useState('');
   const [datePickerFor, setDatePickerFor] = useState(false);
   const authEventReceived = useRef(false);
   const [itemEdits, setItemEdits] = useState<Array<{
@@ -1043,6 +1045,7 @@ export default function TransactionsScreen() {
     );
     setESaving('');
     setEMessage('');
+    setEDeleteError('');
     setEditOpen(true);
   }
 
@@ -1193,16 +1196,17 @@ export default function TransactionsScreen() {
       tx.total !== null &&
       tx.accountBalance - tx.total < 0
     ) {
-      setError(
+      setEDeleteError(
         `No se puede eliminar: la cuenta "${tx.account ?? 'sin nombre'}" quedaría en ${formatChileanPesos(
           tx.accountBalance - tx.total
         )}. Las cuentas no pueden quedar en negativo.`
       );
       return;
     }
+    setEDeleteError('');
     confirmar(
       'Eliminar transacción',
-      `¿Eliminar esta transacción${tx.merchant ? ` de "${tx.merchant}"` : ''}? Se borrarán también sus artículos y etiquetas.`,
+      `¿Eliminar esta transacción${tx.merchant ? ` de "${tx.merchant}"` : ''}? Se borrarán también sus artículos y etiquetas. Esta acción no se puede deshacer.`,
       () => {
         void (async () => {
           const transaccionId = Number(tx.id);
@@ -1220,9 +1224,12 @@ export default function TransactionsScreen() {
             .delete()
             .eq('id', transaccionId);
           if (deleteError) {
-            setError(`No se pudo eliminar: ${deleteError.message}`);
+            setEDeleteError(`No se pudo eliminar: ${deleteError.message}`);
             return;
           }
+          setEditOpen(false);
+          setESaving('');
+          setEMessage('Transacción eliminada.');
           setReload((value) => value + 1);
           // Index y presupuestos dejan de contar esta transacción.
           notificarCambio();
@@ -2126,6 +2133,16 @@ export default function TransactionsScreen() {
                 </Text>
               ) : null}
 
+              {eDeleteError ? (
+                <Text
+                  style={styles.error}
+                  lightColor="#b91c1c"
+                  darkColor="#fca5a5"
+                >
+                  {eDeleteError}
+                </Text>
+              ) : null}
+
               <View
                 style={styles.nameActions}
                 lightColor="transparent"
@@ -2153,6 +2170,24 @@ export default function TransactionsScreen() {
                   <Text style={styles.cancelText}>Cancelar</Text>
                 </TouchableOpacity>
               </View>
+
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Eliminar transacción"
+                onPress={() => {
+                  if (editTx) eliminarTransaccion(editTx);
+                }}
+                disabled={eSaving !== ''}
+                style={styles.deleteButton}
+              >
+                <Text
+                  style={styles.deleteText}
+                  lightColor="#b91c1c"
+                  darkColor="#fca5a5"
+                >
+                  🗑 Eliminar transacción
+                </Text>
+              </TouchableOpacity>
             </View>
             </ScrollView>
             </View>
@@ -2406,6 +2441,18 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   cancelText: {
+    fontWeight: '600',
+  },
+  deleteButton: {
+    marginTop: 14,
+    paddingVertical: 9,
+    paddingHorizontal: 18,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#dc2626',
+    alignSelf: 'center',
+  },
+  deleteText: {
     fontWeight: '600',
   },
   chipRow: {
