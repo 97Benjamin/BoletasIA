@@ -230,12 +230,6 @@ function etiquetaCuenta(t: Pick<TransactionDetail, 'accountType' | 'bank'>) {
   return [tipo, t.bank].filter(Boolean).join(' · ') || 'Cuenta';
 }
 
-function etiquetaCuentaTransferencia(
-  t: Pick<TransactionDetail, 'account' | 'accountType' | 'bank'>
-) {
-  return [t.account, t.bank].filter(Boolean).join(' · ') || etiquetaCuenta(t);
-}
-
 function groupRows(rows: DatabaseRow[], foreignKey: string) {
   const grouped = new Map<string, DatabaseRow[]>();
   for (const row of rows) {
@@ -316,8 +310,8 @@ function agruparTransferencias(transacciones: TransactionDetail[]) {
           ingresoId: ingreso.id,
           origenCuentaId: gasto.accountId,
           destinoCuentaId: ingreso.accountId,
-          origenCuenta: etiquetaCuentaTransferencia(gasto),
-          destinoCuenta: etiquetaCuentaTransferencia(ingreso),
+          origenCuenta: etiquetaCuenta(gasto),
+          destinoCuenta: etiquetaCuenta(ingreso),
           saldoDestino: ingreso.accountBalance,
         },
         category: null,
@@ -340,6 +334,17 @@ function agruparTransferencias(transacciones: TransactionDetail[]) {
     emitidas.add(transferencia.id);
     return [transferencia];
   });
+}
+
+function tituloTransaccion(tx: TransactionDetail) {
+  if (!tx.transferencia) return tx.merchant ?? 'Comercio no especificado';
+  const comercio = tx.merchant?.toLowerCase() ?? '';
+  const tipo = comercio.startsWith('pago tarjeta')
+    ? 'Pago tarjeta'
+    : comercio.startsWith('avance tarjeta')
+      ? 'Avance tarjeta'
+      : 'Transferencia';
+  return `${tipo} ${tx.transferencia.origenCuenta} → ${tx.transferencia.destinoCuenta}`;
 }
 
 export default function TransactionsScreen() {
@@ -1865,9 +1870,7 @@ export default function TransactionsScreen() {
                 <Text style={styles.date} lightColor="#6b7280" darkColor="#9ca3af">
                   {formatDate(transaction.date)}
                 </Text>
-                <Text style={styles.merchant}>
-                  {transaction.merchant ?? 'Comercio no especificado'}
-                </Text>
+                <Text style={styles.merchant}>{tituloTransaccion(transaction)}</Text>
               </View>
               <View style={{flexDirection:'row',gap:8}} lightColor="transparent" darkColor="transparent">
                 <Text style={styles.total}>
@@ -2124,9 +2127,7 @@ export default function TransactionsScreen() {
                         eCuentaId === cuenta.id ? styles.chipTextActivo : null,
                       ]}
                     >
-                      {cuenta.nombre === cuenta.etiqueta
-                        ? cuenta.nombre
-                        : `${cuenta.nombre} · ${cuenta.etiqueta}`}
+                      {cuenta.etiqueta}
                     </Text>
                   </TouchableOpacity>
                 ))}
@@ -2584,9 +2585,7 @@ export default function TransactionsScreen() {
                           : null,
                       ]}
                     >
-                      {cuenta.nombre === cuenta.etiqueta
-                        ? cuenta.nombre
-                        : `${cuenta.nombre} · ${cuenta.etiqueta}`}
+                      {cuenta.etiqueta}
                     </Text>
                   </TouchableOpacity>
                 ))}

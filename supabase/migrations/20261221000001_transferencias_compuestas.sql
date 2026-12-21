@@ -20,6 +20,8 @@ declare
   v_comercio_id integer;
   v_comercio_nombre text;
   v_comercio_ingreso text;
+  v_origen_etiqueta text;
+  v_destino_etiqueta text;
 begin
   if v_user_id is null then
     raise exception 'Debes iniciar sesión para editar una transferencia.';
@@ -109,7 +111,32 @@ begin
     raise exception 'La cuenta de destino no es válida.';
   end if;
 
-  v_comercio_nombre := 'Transferencia ' || v_origen.nombre || ' → ' || v_destino.nombre;
+  v_origen_etiqueta :=
+    case v_origen.tipo
+      when 'efectivo' then 'Efectivo'
+      when 'debito' then 'Débito'
+      when 'credito' then 'Crédito'
+      when 'ahorro' then 'Ahorro'
+      else coalesce(v_origen.tipo, 'Cuenta')
+    end
+    || case
+      when nullif(trim(v_origen.banco), '') is null then ''
+      else ' · ' || trim(v_origen.banco)
+    end;
+  v_destino_etiqueta :=
+    case v_destino.tipo
+      when 'efectivo' then 'Efectivo'
+      when 'debito' then 'Débito'
+      when 'credito' then 'Crédito'
+      when 'ahorro' then 'Ahorro'
+      else coalesce(v_destino.tipo, 'Cuenta')
+    end
+    || case
+      when nullif(trim(v_destino.banco), '') is null then ''
+      else ' · ' || trim(v_destino.banco)
+    end;
+  v_comercio_nombre :=
+    'Transferencia ' || v_origen_etiqueta || ' → ' || v_destino_etiqueta;
   select id
     into v_comercio_id
     from public.comercios

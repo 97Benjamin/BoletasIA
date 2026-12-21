@@ -1040,18 +1040,18 @@ export default function IngresosGastosScreen() {
         const destino = cuentaOptions.find(
           (cuenta) => cuenta.id === qCuentaDestinoId
         );
-        const origenNombre = origen?.nombre ?? 'otra cuenta';
-        const destinoNombre = destino?.nombre ?? 'otra cuenta';
+        const origenEtiqueta = origen ? chipTexto(origen) : 'otra cuenta';
+        const destinoEtiqueta = destino ? chipTexto(destino) : 'otra cuenta';
         // Si el destino es una tarjeta de crédito, el movimiento es el pago de
         // la tarjeta (baja la deuda/recupera cupo y descuenta la cuenta origen).
         // Si el origen es la tarjeta, es un avance (sube la deuda).
         const esPagoTarjeta = destino?.tipo === 'credito';
         const esAvanceTarjeta = !esPagoTarjeta && origen?.tipo === 'credito';
         const etiquetaTransferencia = esPagoTarjeta
-          ? `Pago tarjeta · ${destinoNombre}`
+          ? `Pago tarjeta · ${destinoEtiqueta}`
           : esAvanceTarjeta
-            ? `Avance tarjeta · ${origenNombre}`
-            : `Transferencia ${origenNombre} → ${destinoNombre}`;
+            ? `Avance tarjeta · ${origenEtiqueta}`
+            : `Transferencia ${origenEtiqueta} → ${destinoEtiqueta}`;
         // Par simétrico gasto(sale)+ingreso(llega): el trigger trg_transacciones_saldo
         // mueve ambos saldos y el Resumen netea a cero (no es gasto ni ganancia real).
         const comercioId = await resolverComercio(etiquetaTransferencia);
@@ -1087,14 +1087,14 @@ export default function IngresosGastosScreen() {
           esPagoTarjeta
             ? `Pago de ${formatChileanPesos(
                 monto
-              )} a la tarjeta ${destinoNombre} registrado. Recuperaste ese cupo.`
+                )} a la tarjeta ${destinoEtiqueta} registrado. Recuperaste ese cupo.`
             : esAvanceTarjeta
               ? `Avance de ${formatChileanPesos(
                   monto
-                )} desde la tarjeta ${origenNombre} registrado.`
+                  )} desde la tarjeta ${origenEtiqueta} registrado.`
               : `Transferencia de ${formatChileanPesos(
                   monto
-                )} desde ${origenNombre} hacia ${destinoNombre} registrada.`
+                  )} desde ${origenEtiqueta} hacia ${destinoEtiqueta} registrada.`
         );
       } else {
         const comercioId = await resolverComercio(qNombre);
