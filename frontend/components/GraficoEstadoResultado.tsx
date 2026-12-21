@@ -46,6 +46,10 @@ export function indicesTransferencias(movimientos: MovimientoGrafico[]) {
   const pares = new Map<string, { gastos: number[]; ingresos: number[] }>();
   movimientos.forEach((m, i) => {
     if (m.esDesembolsoCredito) return;
+    if (m.tipo === 'transferencia') {
+      indices.add(i);
+      return;
+    }
     const comercio = (m.comercio ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
     if (PREFIJOS_TRANSFERENCIA.some((p) => comercio.startsWith(p))) {
       indices.add(i);

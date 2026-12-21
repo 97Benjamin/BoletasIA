@@ -54,6 +54,15 @@ type TransactionDetail = {
   bank: string | null;
   accountBalance: number | null;
   creditoConsumoId: string | null;
+  transferencia: {
+    gastoId: string;
+    ingresoId: string;
+    origenCuentaId: string;
+    destinoCuentaId: string;
+    origenCuenta: string;
+    destinoCuenta: string;
+    saldoDestino: number | null;
+  } | null;
   merchant: string | null;
   category: string | null;
   subcategory: string | null;
@@ -221,6 +230,12 @@ function etiquetaCuenta(t: Pick<TransactionDetail, 'accountType' | 'bank'>) {
   return [tipo, t.bank].filter(Boolean).join(' · ') || 'Cuenta';
 }
 
+function etiquetaCuentaTransferencia(
+  t: Pick<TransactionDetail, 'account' | 'accountType' | 'bank'>
+) {
+  return [t.account, t.bank].filter(Boolean).join(' · ') || etiquetaCuenta(t);
+}
+
 function groupRows(rows: DatabaseRow[], foreignKey: string) {
   const grouped = new Map<string, DatabaseRow[]>();
   for (const row of rows) {
@@ -230,6 +245,101 @@ function groupRows(rows: DatabaseRow[], foreignKey: string) {
     grouped.set(key, [...(grouped.get(key) ?? []), row]);
   }
   return grouped;
+}
+
+function agruparTransferencias(transacciones: TransactionDetail[]) {
+  const candidatas = new Set(
+    indicesTransferencias(
+      transacciones.map((tx) => ({
+        fecha: tx.date,
+        tipo: tx.type,
+        total: tx.total,
+        cuentaId: tx.accountId,
+        comercio: tx.merchant,
+        esDesembolsoCredito: tx.creditoConsumoId !== null,
+      }))
+    )
+  );
+  const grupos = new Map<string, TransactionDetail[]>();
+  transacciones.forEach((tx, indice) => {
+    if (
+      !candidatas.has(indice) ||
+      tx.creditoConsumoId !== null ||
+      (tx.type !== 'gasto' && tx.type !== 'ingreso') ||
+      tx.date === null ||
+      tx.total === null ||
+      tx.accountId === null ||
+      tx.merchant === null
+    ) {
+      return;
+    }
+    const clave = [
+      tx.date.slice(0, 10),
+      tx.total,
+      tx.merchant.trim().replace(/\s+/g, ' ').toLowerCase(),
+    ].join('|');
+    grupos.set(clave, [...(grupos.get(clave) ?? []), tx]);
+  });
+
+  const porTransaccion = new Map<string, TransactionDetail>();
+  for (const grupo of grupos.values()) {
+    const gastos = grupo.filter((tx) => tx.type === 'gasto');
+    const ingresos = grupo.filter((tx) => tx.type === 'ingreso');
+    const ingresosLibres = [...ingresos];
+    for (const gasto of gastos) {
+      const ingresoIndice = ingresosLibres.findIndex(
+        (ingreso) => ingreso.accountId !== gasto.accountId
+      );
+      if (ingresoIndice < 0) continue;
+      const [ingreso] = ingresosLibres.splice(ingresoIndice, 1);
+      if (
+        gasto.id === '—' ||
+        ingreso.id === '—' ||
+        gasto.accountId === null ||
+        ingreso.accountId === null
+      ) {
+        continue;
+      }
+
+      const transferencia: TransactionDetail = {
+        ...gasto,
+        id: `transferencia:${gasto.id}:${ingreso.id}`,
+        type: 'transferencia',
+        accountId: null,
+        account: null,
+        accountType: null,
+        bank: null,
+        accountBalance: null,
+        creditoConsumoId: null,
+        transferencia: {
+          gastoId: gasto.id,
+          ingresoId: ingreso.id,
+          origenCuentaId: gasto.accountId,
+          destinoCuentaId: ingreso.accountId,
+          origenCuenta: etiquetaCuentaTransferencia(gasto),
+          destinoCuenta: etiquetaCuentaTransferencia(ingreso),
+          saldoDestino: ingreso.accountBalance,
+        },
+        category: null,
+        subcategory: null,
+        extraDetails: [],
+        items: [],
+        tags: [],
+        itemRows: undefined,
+      };
+      porTransaccion.set(gasto.id, transferencia);
+      porTransaccion.set(ingreso.id, transferencia);
+    }
+  }
+
+  const emitidas = new Set<string>();
+  return transacciones.flatMap((tx) => {
+    const transferencia = porTransaccion.get(tx.id);
+    if (!transferencia) return [tx];
+    if (emitidas.has(transferencia.id)) return [];
+    emitidas.add(transferencia.id);
+    return [transferencia];
+  });
 }
 
 export default function TransactionsScreen() {
@@ -276,7 +386,9 @@ export default function TransactionsScreen() {
     [...indicesTransferencias(movimientosGrafico)].map((i) => transactions[i].id)
   );
   const tipoDe = (t: TransactionDetail): TipoFiltro | null =>
-    t.creditoConsumoId !== null
+    t.transferencia !== null
+      ? 'transferencia'
+      : t.creditoConsumoId !== null
       ? null
       : idsTransferencias.has(t.id)
         ? 'transferencia'
@@ -299,9 +411,20 @@ export default function TransactionsScreen() {
   const opcionesCuenta = [
     ...new Map(
       transactions.flatMap((t) =>
-        t.accountId === null
-          ? []
-          : [[t.accountId, { id: t.accountId, nombre: etiquetaCuenta(t) }] as const]
+        t.transferencia
+          ? [
+              [
+                t.transferencia.origenCuentaId,
+                { id: t.transferencia.origenCuentaId, nombre: t.transferencia.origenCuenta },
+              ] as const,
+              [
+                t.transferencia.destinoCuentaId,
+                { id: t.transferencia.destinoCuentaId, nombre: t.transferencia.destinoCuenta },
+              ] as const,
+            ]
+          : t.accountId === null
+            ? []
+            : [[t.accountId, { id: t.accountId, nombre: etiquetaCuenta(t) }] as const]
       )
     ).values(),
   ].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
@@ -380,7 +503,14 @@ export default function TransactionsScreen() {
     if (fDesde && (!fecha || fecha < fDesde)) return false;
     if (fHasta && (!fecha || fecha > fHasta)) return false;
     if (fTipo && tipoDe(t) !== fTipo) return false;
-    if (fCuenta !== null && t.accountId !== fCuenta) return false;
+    if (
+      fCuenta !== null &&
+      t.accountId !== fCuenta &&
+      t.transferencia?.origenCuentaId !== fCuenta &&
+      t.transferencia?.destinoCuentaId !== fCuenta
+    ) {
+      return false;
+    }
     if (fCategoria === null && fSubcategoria === null && !fEtiquetas.length) return true;
     // Basta con que la transacción o alguno de sus artículos cumpla todos los filtros.
     return clasificacionesDe(t).some(
@@ -399,7 +529,7 @@ export default function TransactionsScreen() {
     (suma, t) => {
       const tipo = tipoDe(t);
       if (tipo === 'transferencia') {
-        if (t.type === 'gasto') suma.transferencia += t.total ?? 0;
+        suma.transferencia += t.total ?? 0;
       } else if (tipo && t.creditoConsumoId === null) {
         suma[tipo] += t.total ?? 0;
       }
@@ -434,6 +564,14 @@ export default function TransactionsScreen() {
   const [eMessage, setEMessage] = useState('');
   // Errores al eliminar desde el modal de edición (se muestran dentro del modal).
   const [eDeleteError, setEDeleteError] = useState('');
+  const [transferEditOpen, setTransferEditOpen] = useState(false);
+  const [transferEdit, setTransferEdit] = useState<TransactionDetail | null>(null);
+  const [transferMonto, setTransferMonto] = useState('');
+  const [transferFecha, setTransferFecha] = useState(formatFecha(new Date()));
+  const [transferCuentaOrigenId, setTransferCuentaOrigenId] = useState<number | null>(null);
+  const [transferCuentaDestinoId, setTransferCuentaDestinoId] = useState<number | null>(null);
+  const [transferSaving, setTransferSaving] = useState(false);
+  const [transferError, setTransferError] = useState('');
   const [datePickerFor, setDatePickerFor] = useState(false);
   const authEventReceived = useRef(false);
   const [itemEdits, setItemEdits] = useState<Array<{
@@ -860,6 +998,7 @@ export default function TransactionsScreen() {
               : null,
             creditoConsumoId:
               creditoConsumoId === null ? null : String(creditoConsumoId),
+            transferencia: null,
             merchant:
               creditoConsumoId !== null
                 ? 'Desembolso de crédito de consumo'
@@ -958,7 +1097,7 @@ export default function TransactionsScreen() {
           };
         });
 
-        if (isMounted) setTransactions(results);
+        if (isMounted) setTransactions(agruparTransferencias(results));
       } catch (loadError: unknown) {
         if (isMounted) {
           setError(
@@ -1011,6 +1150,16 @@ export default function TransactionsScreen() {
   }
 
   function abrirEdicion(tx: TransactionDetail) {
+    if (tx.transferencia) {
+      setTransferEdit(tx);
+      setTransferMonto(tx.total !== null ? String(tx.total) : '');
+      setTransferFecha(tx.date?.slice(0, 10) ?? formatFecha(new Date()));
+      setTransferCuentaOrigenId(Number(tx.transferencia.origenCuentaId));
+      setTransferCuentaDestinoId(Number(tx.transferencia.destinoCuentaId));
+      setTransferError('');
+      setTransferEditOpen(true);
+      return;
+    }
     if (tx.creditoConsumoId !== null) {
       setError(
         'El desembolso del crédito se administra desde Mi cuenta y no se puede editar aquí.'
@@ -1066,6 +1215,60 @@ export default function TransactionsScreen() {
     setEMessage('');
     setEDeleteError('');
     setEditOpen(true);
+  }
+
+  async function guardarTransferencia() {
+    if (!transferEdit?.transferencia || transferSaving) return;
+    const monto = inputAmount(transferMonto);
+    if (monto === null) {
+      setTransferError('Escribe un monto válido mayor que cero.');
+      return;
+    }
+    if (
+      transferCuentaOrigenId === null ||
+      transferCuentaDestinoId === null ||
+      transferCuentaOrigenId === transferCuentaDestinoId
+    ) {
+      setTransferError('Elige cuentas de origen y destino diferentes.');
+      return;
+    }
+    const fechaValida =
+      /^\d{4}-\d{2}-\d{2}$/.test(transferFecha) &&
+      formatFecha(new Date(`${transferFecha}T12:00:00`)) === transferFecha;
+    if (!fechaValida) {
+      setTransferError('Elige una fecha válida.');
+      return;
+    }
+
+    setTransferSaving(true);
+    setTransferError('');
+    try {
+      const { error: updateError } = await supabase.rpc(
+        'actualizar_transferencia',
+        {
+          p_gasto_id: Number(transferEdit.transferencia.gastoId),
+          p_ingreso_id: Number(transferEdit.transferencia.ingresoId),
+          p_cuenta_origen_id: transferCuentaOrigenId,
+          p_cuenta_destino_id: transferCuentaDestinoId,
+          p_monto: monto,
+          p_fecha: transferFecha,
+        }
+      );
+      if (updateError) throw updateError;
+
+      setTransferEditOpen(false);
+      setTransferEdit(null);
+      setReload((value) => value + 1);
+      notificarCambio();
+    } catch (saveError: unknown) {
+      setTransferError(
+        `No se pudo actualizar la transferencia: ${
+          saveError instanceof Error ? saveError.message : 'Error desconocido'
+        }`
+      );
+    } finally {
+      setTransferSaving(false);
+    }
   }
 
   async function guardarEdicion() {
@@ -1207,6 +1410,52 @@ export default function TransactionsScreen() {
   }
 
   function eliminarTransaccion(tx: TransactionDetail) {
+    if (tx.transferencia) {
+      if (
+        tx.total !== null &&
+        tx.transferencia.saldoDestino !== null &&
+        tx.transferencia.saldoDestino - tx.total < 0
+      ) {
+        setTransferError(
+          `No se puede eliminar: la cuenta de destino quedaría en ${formatChileanPesos(
+            tx.transferencia.saldoDestino - tx.total
+          )}. Las cuentas no pueden quedar en negativo.`
+        );
+        return;
+      }
+      setTransferError('');
+      confirmar(
+        'Eliminar transferencia',
+        `¿Eliminar la transferencia "${tx.transferencia.origenCuenta} → ${tx.transferencia.destinoCuenta}"? Se eliminarán ambos movimientos. Esta acción no se puede deshacer.`,
+        () => {
+          void (async () => {
+            setTransferSaving(true);
+            try {
+              const { error: deleteError } = await supabase.rpc('eliminar_transferencia', {
+                p_gasto_id: Number(tx.transferencia?.gastoId),
+                p_ingreso_id: Number(tx.transferencia?.ingresoId),
+              });
+              if (deleteError) throw deleteError;
+              setTransferEditOpen(false);
+              setTransferEdit(null);
+              setReload((value) => value + 1);
+              notificarCambio();
+            } catch (deleteError: unknown) {
+              setTransferError(
+                `No se pudo eliminar la transferencia: ${
+                  deleteError instanceof Error
+                    ? deleteError.message
+                    : 'Error desconocido'
+                }`
+              );
+            } finally {
+              setTransferSaving(false);
+            }
+          })();
+        }
+      );
+      return;
+    }
     if (tx.creditoConsumoId !== null) {
       setEDeleteError(
         'El desembolso del crédito se administra desde Mi cuenta y no se puede eliminar aquí.'
@@ -1651,11 +1900,25 @@ export default function TransactionsScreen() {
               <Detail
                 label="Tipo"
                 value={
-                  transaction.creditoConsumoId !== null
-                    ? 'Desembolso de crédito (no es ingreso)'
-                    : transaction.type
+                  transaction.transferencia
+                    ? 'Transferencia'
+                    : transaction.creditoConsumoId !== null
+                      ? 'Desembolso de crédito (no es ingreso)'
+                      : transaction.type
                 }
               />
+              {transaction.transferencia ? (
+                <>
+                  <Detail
+                    label="Cuenta de origen"
+                    value={transaction.transferencia.origenCuenta}
+                  />
+                  <Detail
+                    label="Cuenta de destino"
+                    value={transaction.transferencia.destinoCuenta}
+                  />
+                </>
+              ) : null}
               <Detail label="Categoría" value={transaction.category} />
               <Detail label="Subcategoría" value={transaction.subcategory} />
               <Detail label="Cuenta" value={transaction.account} />
@@ -1861,7 +2124,9 @@ export default function TransactionsScreen() {
                         eCuentaId === cuenta.id ? styles.chipTextActivo : null,
                       ]}
                     >
-                      {cuenta.etiqueta}
+                      {cuenta.nombre === cuenta.etiqueta
+                        ? cuenta.nombre
+                        : `${cuenta.nombre} · ${cuenta.etiqueta}`}
                     </Text>
                   </TouchableOpacity>
                 ))}
@@ -2232,6 +2497,178 @@ export default function TransactionsScreen() {
               </TouchableOpacity>
             </View>
             </ScrollView>
+            </View>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
+      <Modal
+        visible={transferEditOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!transferSaving) setTransferEditOpen(false);
+        }}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => {
+            if (!transferSaving) setTransferEditOpen(false);
+          }}
+        >
+          <TouchableOpacity activeOpacity={1} onPress={() => {}}>
+            <View
+              style={[
+                styles.modalCard,
+                colorScheme === 'dark'
+                  ? { backgroundColor: '#111827' }
+                  : { backgroundColor: '#ffffff' },
+              ]}
+            >
+              <Text style={styles.modalTitle}>Editar transferencia</Text>
+              <Text style={styles.modalSub} lightColor="#6b7280" darkColor="#9ca3af">
+                Actualiza ambos movimientos como una sola operación.
+              </Text>
+
+              <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
+                Monto
+              </Text>
+              <TextInput
+                style={inputStyle}
+                value={transferMonto}
+                onChangeText={setTransferMonto}
+                placeholder="Monto (ej: 12.990)"
+                placeholderTextColor={colorScheme === 'dark' ? '#9ca3af' : '#6b7280'}
+                keyboardType={Platform.OS === 'web' ? 'default' : 'numeric'}
+              />
+
+              <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
+                Fecha
+              </Text>
+              <SelectorFecha
+                valor={transferFecha}
+                alCambiar={setTransferFecha}
+                contenedorEstilo={inputBoxStyle}
+                textoEstilo={[
+                  { fontSize: 16, color: colorScheme === 'dark' ? '#f9fafb' : '#111827' },
+                ]}
+                accesibilidadLabel="Fecha de la transferencia"
+                bloquearFuturo
+              />
+
+              <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
+                Cuenta de origen
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chipRow}
+                style={styles.chipScroll}
+              >
+                {cuentaOptions.map((cuenta) => (
+                  <TouchableOpacity
+                    key={`origen-${cuenta.id}`}
+                    accessibilityRole="button"
+                    onPress={() => setTransferCuentaOrigenId(cuenta.id)}
+                    style={[
+                      chipInactivo,
+                      transferCuentaOrigenId === cuenta.id && styles.chipActivo,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        chipTextoInactivo,
+                        transferCuentaOrigenId === cuenta.id
+                          ? styles.chipTextActivo
+                          : null,
+                      ]}
+                    >
+                      {cuenta.nombre === cuenta.etiqueta
+                        ? cuenta.nombre
+                        : `${cuenta.nombre} · ${cuenta.etiqueta}`}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
+                Cuenta de destino
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chipRow}
+                style={styles.chipScroll}
+              >
+                {cuentaOptions.map((cuenta) => (
+                  <TouchableOpacity
+                    key={`destino-${cuenta.id}`}
+                    accessibilityRole="button"
+                    onPress={() => setTransferCuentaDestinoId(cuenta.id)}
+                    style={[
+                      chipInactivo,
+                      transferCuentaDestinoId === cuenta.id && styles.chipActivo,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        chipTextoInactivo,
+                        transferCuentaDestinoId === cuenta.id
+                          ? styles.chipTextActivo
+                          : null,
+                      ]}
+                    >
+                      {cuenta.etiqueta}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              {transferError ? (
+                <Text style={styles.error} lightColor="#b91c1c" darkColor="#fca5a5">
+                  {transferError}
+                </Text>
+              ) : null}
+
+              <View
+                style={styles.nameActions}
+                lightColor="transparent"
+                darkColor="transparent"
+              >
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={() => void guardarTransferencia()}
+                  disabled={transferSaving}
+                  style={styles.confirmButton}
+                >
+                  <Text style={styles.confirmText}>
+                    {transferSaving ? 'Guardando...' : 'Guardar'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={() => setTransferEditOpen(false)}
+                  disabled={transferSaving}
+                  style={styles.cancelButton}
+                >
+                  <Text style={styles.cancelText}>Cancelar</Text>
+                </TouchableOpacity>
+              </View>
+
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Eliminar transferencia completa"
+                onPress={() => {
+                  if (transferEdit) eliminarTransaccion(transferEdit);
+                }}
+                disabled={transferSaving}
+                style={styles.deleteButton}
+              >
+                <Text style={styles.deleteText} lightColor="#b91c1c" darkColor="#fca5a5">
+                  Eliminar transferencia completa
+                </Text>
+              </TouchableOpacity>
             </View>
           </TouchableOpacity>
         </TouchableOpacity>
