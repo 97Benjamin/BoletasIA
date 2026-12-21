@@ -17,6 +17,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Link, Redirect } from 'expo-router';
 
 import AjustesIA from '@/components/AjustesIA';
+import SelectorFecha from '@/components/SelectorFecha';
 import { Text, View } from '@/components/Themed';
 import { useThemeMode } from '@/components/ThemeMode';
 import { supabase } from '@/src/services/supabase';
@@ -38,6 +39,18 @@ type AccountRow = {
   diaCorte: number | null;
   diaPago: number | null;
   tasaCrecimiento: number | null;
+};
+
+type CreditoConsumoRow = {
+  id: string;
+  cuentaId: string;
+  monto: number;
+  numeroCuotas: number;
+  tasaMensual: number;
+  valorCuota: number;
+  fechaDesembolso: string;
+  fechaPrimerPago: string;
+  caeAnual: number;
 };
 
 // Debe coincidir con el CHECK cuentas_tipo_check de la base de datos
@@ -166,6 +179,56 @@ function inputAmount(value: string) {
   return Number.isFinite(amount) && amount > 0 ? amount : null;
 }
 
+function numeroDesdeDato(value: unknown) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return null;
+}
+
+function porcentajeDesdeEntrada(value: string) {
+  const clean = value.trim().replace(',', '.');
+  if (!clean) return null;
+  const amount = Number(clean);
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
+}
+
+function fechaLocalIso(date = new Date()) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+function fechaIsoValida(value: string) {
+  const parts = value.split('-').map(Number);
+  return (
+    parts.length === 3 &&
+    parts.every(Number.isInteger) &&
+    fechaLocalIso(new Date(parts[0], parts[1] - 1, parts[2])) === value
+  );
+}
+
+function cuotaMensualSugerida(
+  monto: number | null,
+  numeroCuotas: number | null,
+  tasaMensual: number | null
+) {
+  if (
+    monto === null ||
+    numeroCuotas === null ||
+    !Number.isInteger(numeroCuotas) ||
+    numeroCuotas <= 0 ||
+    tasaMensual === null
+  ) {
+    return null;
+  }
+  const tasa = tasaMensual / 100;
+  const cuota =
+    tasa === 0
+      ? monto / numeroCuotas
+      : (monto * tasa) / (1 - Math.pow(1 + tasa, -numeroCuotas));
+  return Number.isFinite(cuota) && cuota > 0 ? Math.round(cuota) : null;
+}
+
 function titleCase(value: string) {
   return value
     .trim()
@@ -258,6 +321,21 @@ export default function AccountScreen() {
   const [newDiaPago, setNewDiaPago] = useState('');
   const [newTasaCrecimiento, setNewTasaCrecimiento] = useState('');
   const [accountSaving, setAccountSaving] = useState(false);
+  const [creditos, setCreditos] = useState<CreditoConsumoRow[]>([]);
+  const [creditosLoading, setCreditosLoading] = useState(false);
+  const [creditosError, setCreditosError] = useState('');
+  const [creditosReload, setCreditosReload] = useState(0);
+  const [creditFormOpen, setCreditFormOpen] = useState(false);
+  const [creditSaving, setCreditSaving] = useState(false);
+  const [creditFormError, setCreditFormError] = useState('');
+  const [creditAccountId, setCreditAccountId] = useState('');
+  const [creditMonto, setCreditMonto] = useState('');
+  const [creditNumeroCuotas, setCreditNumeroCuotas] = useState('');
+  const [creditTasaMensual, setCreditTasaMensual] = useState('');
+  const [creditCuotaManual, setCreditCuotaManual] = useState('');
+  const [creditFechaGeneracion, setCreditFechaGeneracion] = useState(fechaLocalIso());
+  const [creditFechaPrimerPago, setCreditFechaPrimerPago] = useState(fechaLocalIso());
+  const [creditCaeAnual, setCreditCaeAnual] = useState('');
   const authEventReceived = useRef(false);
   const { colorScheme, toggleColorScheme, storageError } = useThemeMode();
   // Pulso global: sube cuando otra pantalla guarda un gasto/cambia el catálogo
@@ -473,6 +551,87 @@ export default function AccountScreen() {
       isMounted = false;
     };
   }, [user, accountsReload, pulsoDatos]);
+
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) {
+      setCreditos([]);
+      setCreditosLoading(false);
+      return;
+    }
+
+    let isMounted = true;
+    setCreditosLoading(true);
+    setCreditosError('');
+
+    async function loadCreditos() {
+      try {
+        const { data, error } = await supabase
+          .from('creditos_consumo')
+          .select(
+            'id, cuenta_id, monto, numero_cuotas, tasa_mensual, valor_cuota, fecha_desembolso, fecha_primer_pago, cae_anual'
+          )
+          .eq('user_id', userId)
+          .order('creado_en', { ascending: false });
+        if (error) throw error;
+        if (!isMounted) return;
+
+        const rows = (data ?? []) as Record<string, unknown>[];
+        setCreditos(
+          rows.flatMap((row): CreditoConsumoRow[] => {
+            const id = numeroDesdeDato(row.id);
+            const cuentaId = numeroDesdeDato(row.cuenta_id);
+            const monto = numeroDesdeDato(row.monto);
+            const numeroCuotas = numeroDesdeDato(row.numero_cuotas);
+            const tasaMensual = numeroDesdeDato(row.tasa_mensual);
+            const valorCuota = numeroDesdeDato(row.valor_cuota);
+            const fechaDesembolso = row.fecha_desembolso;
+            const fechaPrimerPago = row.fecha_primer_pago;
+            const caeAnual = numeroDesdeDato(row.cae_anual);
+            if (
+              id === null ||
+              cuentaId === null ||
+              monto === null ||
+              numeroCuotas === null ||
+              tasaMensual === null ||
+              valorCuota === null ||
+              typeof fechaDesembolso !== 'string' ||
+              typeof fechaPrimerPago !== 'string' ||
+              caeAnual === null
+            ) {
+              return [];
+            }
+            return [{
+              id: String(id),
+              cuentaId: String(cuentaId),
+              monto,
+              numeroCuotas,
+              tasaMensual,
+              valorCuota,
+              fechaDesembolso,
+              fechaPrimerPago,
+              caeAnual,
+            }];
+          })
+        );
+      } catch (error: unknown) {
+        if (isMounted) {
+          setCreditosError(
+            `No se pudieron cargar los créditos: ${
+              error instanceof Error ? error.message : 'Error desconocido'
+            }`
+          );
+        }
+      } finally {
+        if (isMounted) setCreditosLoading(false);
+      }
+    }
+
+    void loadCreditos();
+    return () => {
+      isMounted = false;
+    };
+  }, [user?.id, creditosReload, pulsoDatos]);
 
   // ---- Presupuestos: ensure de etiquetas + carga + cálculo del mes ----
   useEffect(() => {
@@ -1196,7 +1355,7 @@ export default function AccountScreen() {
       if (error) {
         setAccountsError(
           error.message.includes('foreign key')
-            ? 'No se puede eliminar una cuenta con transacciones registradas.'
+            ? 'No se puede eliminar una cuenta con transacciones o créditos de consumo registrados.'
             : `No se pudo eliminar la cuenta: ${error.message}`
         );
         return;
@@ -1321,6 +1480,98 @@ export default function AccountScreen() {
     }
   }
 
+  async function handleAddCredit() {
+    if (!user || creditSaving) return;
+    const cuenta = accounts.find(
+      (account) => account.id === creditAccountId
+    );
+    if (!cuenta || cuenta.tipo !== 'debito' || !cuenta.banco?.trim()) {
+      setCreditFormError('Elige una cuenta bancaria de débito.');
+      return;
+    }
+
+    const monto = inputAmount(limpiarMontoParaEstado(creditMonto));
+    if (monto === null) {
+      setCreditFormError('Escribe un monto de crédito mayor que cero.');
+      return;
+    }
+    const numeroCuotas = Number(creditNumeroCuotas.trim());
+    if (!Number.isSafeInteger(numeroCuotas) || numeroCuotas <= 0) {
+      setCreditFormError('La cantidad de cuotas debe ser un entero mayor que cero.');
+      return;
+    }
+    const tasaMensual = porcentajeDesdeEntrada(creditTasaMensual);
+    if (tasaMensual === null) {
+      setCreditFormError('Escribe una tasa mensual válida, igual o mayor que cero.');
+      return;
+    }
+    const caeAnual = porcentajeDesdeEntrada(creditCaeAnual);
+    if (caeAnual === null) {
+      setCreditFormError('Escribe el CAE anual, igual o mayor que cero.');
+      return;
+    }
+    if (!fechaIsoValida(creditFechaGeneracion)) {
+      setCreditFormError('Elige una fecha válida de generación del crédito.');
+      return;
+    }
+    if (!fechaIsoValida(creditFechaPrimerPago)) {
+      setCreditFormError('Elige una fecha válida para la primera cuota.');
+      return;
+    }
+    const valorCuota = inputAmount(
+      limpiarMontoParaEstado(
+        creditCuotaManual ||
+          (cuotaMensualSugerida(monto, numeroCuotas, tasaMensual) ?? '').toString()
+      )
+    );
+    if (valorCuota === null) {
+      setCreditFormError('Escribe un valor de cuota válido mayor que cero.');
+      return;
+    }
+
+    const cuentaId = Number(cuenta.id);
+    if (!Number.isSafeInteger(cuentaId)) {
+      setCreditFormError('La cuenta seleccionada tiene un identificador inválido.');
+      return;
+    }
+
+    setCreditSaving(true);
+    setCreditFormError('');
+    try {
+      const { error } = await supabase.rpc('crear_credito_consumo', {
+        p_cuenta_id: cuentaId,
+        p_monto: monto,
+        p_numero_cuotas: numeroCuotas,
+        p_tasa_mensual: tasaMensual,
+        p_valor_cuota: valorCuota,
+        p_fecha_desembolso: creditFechaGeneracion,
+        p_fecha_primer_pago: creditFechaPrimerPago,
+        p_cae_anual: caeAnual,
+      });
+      if (error) throw error;
+
+      setCreditFormOpen(false);
+      setCreditMonto('');
+      setCreditNumeroCuotas('');
+      setCreditTasaMensual('');
+      setCreditCuotaManual('');
+      setCreditFechaGeneracion(fechaLocalIso());
+      setCreditFechaPrimerPago(fechaLocalIso());
+      setCreditCaeAnual('');
+      setCreditosReload((reload) => reload + 1);
+      setAccountsReload((reload) => reload + 1);
+      notificarCambio();
+    } catch (error: unknown) {
+      setCreditFormError(
+        `No se pudo crear el crédito: ${
+          error instanceof Error ? error.message : 'Error desconocido'
+        }`
+      );
+    } finally {
+      setCreditSaving(false);
+    }
+  }
+
   if (loading) {
     return (
       <View style={styles.centered}>
@@ -1375,6 +1626,20 @@ export default function AccountScreen() {
       color: colorScheme === 'dark' ? '#f9fafb' : '#111827',
     },
   ];
+  const cuentasParaCredito = accounts.filter(
+    (account) => account.tipo === 'debito' && Boolean(account.banco?.trim())
+  );
+  const cuotaSugerida = cuotaMensualSugerida(
+    inputAmount(limpiarMontoParaEstado(creditMonto)),
+    Number.isSafeInteger(Number(creditNumeroCuotas))
+      ? Number(creditNumeroCuotas)
+      : null,
+    porcentajeDesdeEntrada(creditTasaMensual)
+  );
+  const cuotaSugeridaTexto =
+    cuotaSugerida === null
+      ? ''
+      : formatearMontoEnEntrada(String(cuotaSugerida));
 
   // Estado de resultado: suma solo de efectivo y débito.
   // Las tarjetas de crédito quedan fuera: ni el cupo suma ni la deuda resta.
@@ -2691,6 +2956,282 @@ export default function AccountScreen() {
           </View>
         ) : null}
       </View>
+
+      <View
+        style={styles.cuentasHeader}
+        lightColor="transparent"
+        darkColor="transparent"
+      >
+        <Text style={styles.balanceHeading}>Créditos de consumo</Text>
+        <TouchableOpacity
+          accessibilityRole="button"
+          onPress={() => {
+            setCreditFormError('');
+            setCreditAccountId(cuentasParaCredito[0]?.id ?? '');
+            setCreditFechaGeneracion(fechaLocalIso());
+            setCreditFechaPrimerPago(fechaLocalIso());
+            setCreditFormOpen((open) => !open);
+          }}
+          style={styles.addToggle}
+        >
+          <Text style={styles.addToggleText}>
+            {creditFormOpen ? '✕ Cerrar' : '＋ Generar crédito'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {creditFormOpen ? (
+        <View style={styles.addCard} lightColor="#ffffff" darkColor="#1f2937">
+          <Text style={[styles.tipoEtiqueta, { marginTop: 0 }]}>
+            Cuenta de abono
+          </Text>
+          {cuentasParaCredito.length === 0 ? (
+            <Text
+              style={styles.creditoAyuda}
+              lightColor="#6b7280"
+              darkColor="#9ca3af"
+            >
+              Primero agrega una cuenta bancaria de tipo Débito en la sección
+              Cuentas.
+            </Text>
+          ) : (
+            <View style={styles.tipoFila}>
+              {cuentasParaCredito.map((account) => {
+                const activa = creditAccountId === account.id;
+                return (
+                  <TouchableOpacity
+                    key={account.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: activa }}
+                    onPress={() => setCreditAccountId(account.id)}
+                    disabled={creditSaving}
+                    style={
+                      activa
+                        ? styles.tipoChipActivo
+                        : [
+                            styles.tipoChip,
+                            {
+                              backgroundColor:
+                                colorScheme === 'dark' ? '#1e293b' : '#e2e8f0',
+                            },
+                          ]
+                    }
+                  >
+                    <Text
+                      style={[
+                        styles.tipoChipTexto,
+                        activa
+                          ? styles.tipoChipTextoActivo
+                          : {
+                              color:
+                                colorScheme === 'dark' ? '#e2e8f0' : '#111827',
+                            },
+                      ]}
+                    >
+                      {account.banco}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
+
+          <Text style={styles.tipoEtiqueta}>Fecha de generación / desembolso</Text>
+          <SelectorFecha
+            valor={creditFechaGeneracion}
+            alCambiar={setCreditFechaGeneracion}
+            contenedorEstilo={[
+              styles.creditDateField,
+              {
+                borderColor: colorScheme === 'dark' ? '#4b5563' : '#d1d5db',
+                backgroundColor: colorScheme === 'dark' ? '#111827' : '#ffffff',
+              },
+            ]}
+            textoEstilo={{
+              color: colorScheme === 'dark' ? '#f9fafb' : '#111827',
+            }}
+            accesibilidadLabel="Fecha de generación del crédito"
+          />
+          <Text
+            style={styles.creditoAyuda}
+            lightColor="#6b7280"
+            darkColor="#9ca3af"
+          >
+            Se usará en el historial del abono a la cuenta.
+          </Text>
+
+          <Text style={styles.tipoEtiqueta}>Monto del crédito</Text>
+          <TextInput
+            style={inputStyle}
+            value={creditMonto}
+            onChangeText={(text) => {
+              setCreditMonto(formatearMontoEnEntrada(text));
+              setCreditCuotaManual('');
+            }}
+            placeholder="Ej: 2.000.000"
+            placeholderTextColor={colorScheme === 'dark' ? '#9ca3af' : '#6b7280'}
+            keyboardType="numeric"
+          />
+          <View style={styles.creditoDiasFila}>
+            <TextInput
+              style={[...inputStyle, styles.creditoDiaInput]}
+              value={creditNumeroCuotas}
+              onChangeText={(text) => {
+                setCreditNumeroCuotas(text.replace(/[^\d]/g, ''));
+                setCreditCuotaManual('');
+              }}
+              placeholder="Cantidad de cuotas"
+              placeholderTextColor={colorScheme === 'dark' ? '#9ca3af' : '#6b7280'}
+              keyboardType="number-pad"
+            />
+            <TextInput
+              style={[...inputStyle, styles.creditoDiaInput]}
+              value={creditTasaMensual}
+              onChangeText={(text) => {
+                setCreditTasaMensual(text.replace(/[^\d.,]/g, ''));
+                setCreditCuotaManual('');
+              }}
+              placeholder="Tasa mensual (%)"
+              placeholderTextColor={colorScheme === 'dark' ? '#9ca3af' : '#6b7280'}
+              keyboardType="decimal-pad"
+            />
+          </View>
+          <Text style={styles.tipoEtiqueta}>Valor de la cuota mensual</Text>
+          <TextInput
+            style={inputStyle}
+            value={creditCuotaManual || cuotaSugeridaTexto}
+            onChangeText={(text) =>
+              setCreditCuotaManual(formatearMontoEnEntrada(text))
+            }
+            placeholder="Se calcula con la tasa y el plazo"
+            placeholderTextColor={colorScheme === 'dark' ? '#9ca3af' : '#6b7280'}
+            keyboardType="numeric"
+          />
+          <Text
+            style={styles.creditoAyuda}
+            lightColor="#6b7280"
+            darkColor="#9ca3af"
+          >
+            La cuota sugerida usa una tasa mensual fija; puedes ajustarla al
+            valor informado por el banco.
+          </Text>
+          <Text style={styles.tipoEtiqueta}>Primera fecha de pago</Text>
+          <SelectorFecha
+            valor={creditFechaPrimerPago}
+            alCambiar={setCreditFechaPrimerPago}
+            contenedorEstilo={[
+              styles.creditDateField,
+              {
+                borderColor: colorScheme === 'dark' ? '#4b5563' : '#d1d5db',
+                backgroundColor: colorScheme === 'dark' ? '#111827' : '#ffffff',
+              },
+            ]}
+            textoEstilo={{
+              color: colorScheme === 'dark' ? '#f9fafb' : '#111827',
+            }}
+            accesibilidadLabel="Fecha de la primera cuota"
+          />
+          <View style={styles.creditoDiasFila}>
+            <TextInput
+              style={[...inputStyle, styles.creditoDiaInput]}
+              value={creditCaeAnual}
+              onChangeText={(text) =>
+                setCreditCaeAnual(text.replace(/[^\d.,]/g, ''))
+              }
+              placeholder="CAE anual (%)"
+              placeholderTextColor={colorScheme === 'dark' ? '#9ca3af' : '#6b7280'}
+              keyboardType="decimal-pad"
+            />
+          </View>
+          <Text
+            style={styles.creditoAyuda}
+            lightColor="#6b7280"
+            darkColor="#9ca3af"
+          >
+            La entidad financiera se toma del banco de la cuenta. El desembolso
+            aumenta el saldo, pero no se cuenta como ingreso. Las cuotas se
+            registran como gastos mensuales y terminan al completar el plazo.
+          </Text>
+          {creditFormError ? (
+            <Text style={styles.error} lightColor="#b91c1c" darkColor="#fca5a5">
+              {creditFormError}
+            </Text>
+          ) : null}
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => void handleAddCredit()}
+            disabled={creditSaving || cuentasParaCredito.length === 0}
+            style={[
+              styles.saveAccountButton,
+              (creditSaving || cuentasParaCredito.length === 0) &&
+                styles.disabledButton,
+            ]}
+          >
+            <Text style={styles.saveAccountText}>
+              {creditSaving ? 'Generando...' : 'Generar crédito'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {creditosLoading ? (
+        <ActivityIndicator size="small" color="#4f46e5" />
+      ) : creditosError ? (
+        <View style={styles.balanceCard} lightColor="#ffffff" darkColor="#1f2937">
+          <Text style={styles.errorInline} lightColor="#b91c1c" darkColor="#fca5a5">
+            {creditosError}
+          </Text>
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => setCreditosReload((reload) => reload + 1)}
+            style={styles.retryButton}
+          >
+            <Text style={styles.retryText}>Reintentar</Text>
+          </TouchableOpacity>
+        </View>
+      ) : creditos.length > 0 ? (
+        <View style={styles.balanceCard} lightColor="#ffffff" darkColor="#1f2937">
+          {creditos.map((credito) => {
+            const cuenta = accounts.find(
+              (account) => account.id === credito.cuentaId
+            );
+            return (
+              <View
+                key={credito.id}
+                style={styles.creditRow}
+                lightColor="transparent"
+                darkColor="transparent"
+              >
+                <View lightColor="transparent" darkColor="transparent">
+                  <Text style={styles.accountName}>
+                    {cuenta?.banco ?? 'Crédito de consumo'}
+                  </Text>
+                  <Text
+                    style={styles.accountSubtitle}
+                    lightColor="#6b7280"
+                    darkColor="#9ca3af"
+                  >
+                    Desembolsado {fechaChilena(credito.fechaDesembolso)} ·
+                    primera cuota {fechaChilena(credito.fechaPrimerPago)}
+                  </Text>
+                  <Text
+                    style={styles.accountSubtitle}
+                    lightColor="#6b7280"
+                    darkColor="#9ca3af"
+                  >
+                    {credito.numeroCuotas} cuotas de{' '}
+                    {formatChileanPesos(credito.valorCuota)} · tasa{' '}
+                    {credito.tasaMensual}% mensual · CAE {credito.caeAnual}%
+                  </Text>
+                </View>
+                <Text style={styles.balanceValue}>
+                  {formatChileanPesos(credito.monto)}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
 
       {/* ---- Sección Presupuestos ---- */}
       <View
@@ -4076,6 +4617,13 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     marginTop: 10,
   },
+  creditDateField: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    marginTop: 4,
+  },
   tipoEtiqueta: {
     fontSize: 12,
     fontWeight: '600',
@@ -4115,6 +4663,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     backgroundColor: '#4f46e5',
   },
+  disabledButton: {
+    opacity: 0.55,
+  },
   saveAccountText: {
     color: '#ffffff',
     fontWeight: '600',
@@ -4153,6 +4704,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: 10,
     gap: 12,
+  },
+  creditRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    gap: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(148, 163, 184, 0.4)',
   },
   accountInfo: {
     flex: 1,

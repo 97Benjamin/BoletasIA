@@ -25,7 +25,9 @@ Funciona en **web, Android e iOS** con una sola base de código (Expo / React Na
 
 **Cuentas y movimientos**
 - Cuentas de efectivo, débito, crédito (con cupo, día de corte y de pago) y ahorro.
+- Créditos de consumo vinculados a una cuenta bancaria, con fecha de desembolso, cálculo editable de cuota y seguimiento mensual hasta completar el plazo.
 - Gastos, ingresos y **transferencias** entre cuentas (incluye pago y avance de tarjeta). Las transferencias nunca cuentan como gasto ni ingreso.
+- El desembolso de un crédito aumenta el saldo de la cuenta, pero no se cuenta como ingreso real.
 - Gastos detallados por **artículo**, cada uno con su categoría, subcategoría y etiquetas.
 - **Recurrentes** mensuales (arriendo, suscripciones, sueldo) que se confirman con un toque.
 - Las cuentas **nunca quedan en negativo**: la base de datos rechaza cualquier movimiento que las deje bajo cero.

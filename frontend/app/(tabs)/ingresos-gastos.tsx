@@ -70,6 +70,9 @@ type Recurrente = {
   etiquetaIds: number[];
   activo: boolean;
   ultimoPeriodo: string | null;
+  fechaInicio: string | null;
+  cantidadCuotas: number | null;
+  creditoConsumoId: number | null;
 };
 
 type PendienteInfo = {
@@ -77,6 +80,7 @@ type PendienteInfo = {
   periodo: string;
   fechaBase: string;
   diaVencimiento: number;
+  cuotaNumero: number | null;
 };
 
 const MESES = [
@@ -146,12 +150,61 @@ function readNumber(value: unknown) {
   return null;
 }
 
+function mesesEntre(periodoInicio: string, periodoFin: string) {
+  const [anioInicio, mesInicio] = periodoInicio.slice(0, 7).split('-').map(Number);
+  const [anioFin, mesFin] = periodoFin.slice(0, 7).split('-').map(Number);
+  if (!anioInicio || !mesInicio || !anioFin || !mesFin) return null;
+  return (anioFin - anioInicio) * 12 + mesFin - mesInicio;
+}
+
+function fechaCuota(rec: Recurrente, numero: number) {
+  if (!rec.fechaInicio) return null;
+  const [anioInicio, mesInicio, diaInicio] = rec.fechaInicio.split('-').map(Number);
+  if (!anioInicio || !mesInicio || !diaInicio) return null;
+  const mes = new Date(anioInicio, mesInicio - 1 + numero - 1, 1);
+  const ultimoDia = new Date(mes.getFullYear(), mes.getMonth() + 1, 0).getDate();
+  return formatFecha(
+    new Date(mes.getFullYear(), mes.getMonth(), Math.min(diaInicio, ultimoDia))
+  );
+}
+
+function cuotasResueltas(rec: Recurrente) {
+  if (rec.fechaInicio === null || rec.cantidadCuotas === null || rec.ultimoPeriodo === null) {
+    return 0;
+  }
+  const meses = mesesEntre(rec.fechaInicio, rec.ultimoPeriodo);
+  if (meses === null || meses < 0) return 0;
+  return Math.min(meses + 1, rec.cantidadCuotas);
+}
+
+function recurrenteFinalizado(rec: Recurrente) {
+  return (
+    rec.cantidadCuotas !== null &&
+    cuotasResueltas(rec) >= rec.cantidadCuotas
+  );
+}
+
 // Calcula el periodo (mes) pendiente de confirmar para un recurrente.
 function pendienteDe(
   rec: Recurrente,
   hoy: Date
 ): PendienteInfo | null {
   if (!rec.activo) return null;
+  const hoyIso = formatFecha(hoy);
+  if (rec.fechaInicio !== null && rec.cantidadCuotas !== null) {
+    const numero = cuotasResueltas(rec) + 1;
+    if (numero > rec.cantidadCuotas) return null;
+    const fechaBase = fechaCuota(rec, numero);
+    if (fechaBase === null || hoyIso < fechaBase) return null;
+    return {
+      rec,
+      periodo: `${fechaBase.slice(0, 7)}-01`,
+      fechaBase,
+      diaVencimiento: Number(fechaBase.slice(8, 10)),
+      cuotaNumero: numero,
+    };
+  }
+
   const y = hoy.getFullYear();
   const m = hoy.getMonth();
   const ultimoDia = new Date(y, m + 1, 0).getDate();
@@ -160,7 +213,13 @@ function pendienteDe(
   if (hoy.getDate() < dia) return null;
   const periodo = `${y}-${pad2(m + 1)}-01`;
   if (rec.ultimoPeriodo && rec.ultimoPeriodo >= periodo) return null;
-  return { rec, periodo, fechaBase: `${y}-${pad2(m + 1)}-${pad2(dia)}`, diaVencimiento };
+  return {
+    rec,
+    periodo,
+    fechaBase: `${y}-${pad2(m + 1)}-${pad2(dia)}`,
+    diaVencimiento,
+    cuotaNumero: null,
+  };
 }
 
 export default function IngresosGastosScreen() {
@@ -403,7 +462,7 @@ export default function IngresosGastosScreen() {
         const { data, error: loadError } = await supabase
           .from('recurrentes')
           .select(
-            'id, tipo, nombre, monto, dia_del_mes, cuenta_id, categoria_id, subcategoria_id, etiqueta_ids, activo, ultimo_periodo'
+            'id, tipo, nombre, monto, dia_del_mes, cuenta_id, categoria_id, subcategoria_id, etiqueta_ids, activo, ultimo_periodo, fecha_inicio, cantidad_cuotas, credito_consumo_id'
           )
           .eq('user_id', userId)
           .order('nombre');
@@ -443,6 +502,9 @@ export default function IngresosGastosScreen() {
                   : [],
                 activo: row.activo !== false,
                 ultimoPeriodo: readText(row.ultimo_periodo),
+                fechaInicio: readText(row.fecha_inicio),
+                cantidadCuotas: readNumber(row.cantidad_cuotas),
+                creditoConsumoId: readNumber(row.credito_consumo_id),
               },
             ];
           })
@@ -1212,7 +1274,11 @@ export default function IngresosGastosScreen() {
                 darkColor="#fdba74"
               >
                 Base {formatChileanPesos(info.rec.monto)} ·{' '}
-                {info.rec.diaDelMes ? `día ${info.diaVencimiento}` : 'cada mes'} ·{' '}
+                {info.cuotaNumero !== null
+                  ? `cuota ${info.cuotaNumero} de ${info.rec.cantidadCuotas} · vence ${info.fechaBase}`
+                  : info.rec.diaDelMes
+                    ? `día ${info.diaVencimiento}`
+                    : 'cada mes'} ·{' '}
                 {cuentaOptions.find((cuenta) => cuenta.id === info.rec.cuentaId)
                   ?.nombre ?? 'sin cuenta'}
               </Text>
@@ -1228,13 +1294,15 @@ export default function IngresosGastosScreen() {
                 >
                   <Text style={styles.pendienteRegistrarText}>Registrar</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  onPress={() => void saltarPendiente(info)}
-                  style={styles.pendienteSaltar}
-                >
-                  <Text style={styles.pendienteSaltarText}>Saltar este mes</Text>
-                </TouchableOpacity>
+                {info.rec.creditoConsumoId === null ? (
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    onPress={() => void saltarPendiente(info)}
+                    style={styles.pendienteSaltar}
+                  >
+                    <Text style={styles.pendienteSaltarText}>Saltar este mes</Text>
+                  </TouchableOpacity>
+                ) : null}
               </View>
             </View>
           ))}
@@ -1903,6 +1971,8 @@ export default function IngresosGastosScreen() {
       ) : (
         recurrentes.map((rec) => {
           const pendienteInfo = pendienteDe(rec, hoy);
+          const terminado = recurrenteFinalizado(rec);
+          const cuotasCompletadas = cuotasResueltas(rec);
           const resueltoMes =
             rec.ultimoPeriodo &&
             rec.ultimoPeriodo >=
@@ -1929,7 +1999,7 @@ export default function IngresosGastosScreen() {
                 >
                   <Text style={styles.recNombre}>
                     {rec.tipo === 'ingreso' ? '⬆️' : '⬇️'} {rec.nombre}
-                    {!rec.activo ? ' (pausado)' : ''}
+                    {!rec.activo && !terminado ? ' (pausado)' : ''}
                   </Text>
                   <Text
                     style={styles.recDetalle}
@@ -1937,7 +2007,11 @@ export default function IngresosGastosScreen() {
                     darkColor="#9ca3af"
                   >
                     {formatChileanPesos(rec.monto)}
-                    {rec.diaDelMes ? ` · día ${rec.diaDelMes} de cada mes` : ' · cada mes'}
+                    {rec.cantidadCuotas !== null
+                      ? ` · cuota ${Math.min(cuotasCompletadas + 1, rec.cantidadCuotas)}/${rec.cantidadCuotas}`
+                      : rec.diaDelMes
+                        ? ` · día ${rec.diaDelMes} de cada mes`
+                        : ' · cada mes'}
                     {cuentaNombre ? ` · ${cuentaNombre}` : ''}
                   </Text>
                 </View>
@@ -1945,7 +2019,7 @@ export default function IngresosGastosScreen() {
                   style={[
                     styles.recEstado,
                     {
-                      color: !rec.activo
+                      color: terminado || !rec.activo
                         ? '#9ca3af'
                         : pendienteInfo
                           ? '#d97706'
@@ -1953,7 +2027,9 @@ export default function IngresosGastosScreen() {
                     },
                   ]}
                 >
-                  {!rec.activo
+                  {terminado
+                    ? '✓ finalizado'
+                    : !rec.activo
                     ? '⏸ pausado'
                     : pendienteInfo
                       ? '⏳ pendiente'
@@ -1978,29 +2054,33 @@ export default function IngresosGastosScreen() {
                     </Text>
                   </TouchableOpacity>
                 ) : null}
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  onPress={() => alternarActivo(rec)}
-                  style={styles.miniBoton}
-                >
-                  <Text style={styles.miniBotonText}>
-                    {rec.activo ? 'Pausar' : 'Activar'}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  onPress={() => abrirRecurrente(rec)}
-                  style={styles.miniBoton}
-                >
-                  <Text style={styles.miniBotonText}>Editar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  onPress={() => eliminarRecurrente(rec)}
-                  style={styles.miniBoton}
-                >
-                  <Text style={styles.miniBotonTextEliminar}>Eliminar</Text>
-                </TouchableOpacity>
+                {rec.creditoConsumoId === null ? (
+                  <>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => alternarActivo(rec)}
+                      style={styles.miniBoton}
+                    >
+                      <Text style={styles.miniBotonText}>
+                        {rec.activo ? 'Pausar' : 'Activar'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => abrirRecurrente(rec)}
+                      style={styles.miniBoton}
+                    >
+                      <Text style={styles.miniBotonText}>Editar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => eliminarRecurrente(rec)}
+                      style={styles.miniBoton}
+                    >
+                      <Text style={styles.miniBotonTextEliminar}>Eliminar</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : null}
               </View>
             </View>
           );

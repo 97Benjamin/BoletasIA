@@ -65,6 +65,8 @@ MUY IMPORTANTE SOBRE TRANSFERENCIAS:
   desglose por categoría ni en "comercios donde gastaste".
 - Un pago de tarjeta de crédito o un avance de tarjeta tampoco es gasto ni
   ingreso: solo mueve deuda/cupo entre cuentas.
+- El desembolso de un crédito de consumo aumenta el saldo de la cuenta, pero
+  no es ingreso real ni debe sumarse a los ingresos del usuario.
 - Si te preguntan por transferencias, descríbelas aparte como movimientos
   internos, sin mezclarlas con gastos o ingresos.
 - Si el usuario pregunta "cuánto gasté" o "cuánto ingresé", responde con los
@@ -169,6 +171,8 @@ def _ids_transferencias(filas: list[dict], comercios: dict) -> set:
     ids: set = set()
     pares: dict[tuple, dict[str, list]] = {}
     for fila in filas:
+        if fila.get("credito_consumo_id") is not None:
+            continue
         nombre = comercios.get(fila.get("comercio_id"), "")
         if _es_transferencia(nombre):
             ids.add(fila["id"])
@@ -204,7 +208,7 @@ def _resumen_por_mes(supabase, user_id: str) -> str:
 
     filas = _traer_todo(
         lambda: supabase.table("transacciones")
-        .select("id,fecha,total,tipo,comercio_id,categoria_id,cuenta_id")
+        .select("id,fecha,total,tipo,comercio_id,categoria_id,cuenta_id,credito_consumo_id")
         .eq("user_id", user_id)
         .gte("fecha", desde)
         .order("id")
@@ -218,7 +222,13 @@ def _resumen_por_mes(supabase, user_id: str) -> str:
 
     transferencias = _ids_transferencias(filas, comercios)
     gastos = [f for f in filas if f.get("tipo") == "gasto" and f["id"] not in transferencias]
-    ingresos = [f for f in filas if f.get("tipo") == "ingreso" and f["id"] not in transferencias]
+    ingresos = [
+        f
+        for f in filas
+        if f.get("tipo") == "ingreso"
+        and f["id"] not in transferencias
+        and f.get("credito_consumo_id") is None
+    ]
 
     articulos: dict = defaultdict(list)
     for lote in _en_lotes([f["id"] for f in gastos]):
@@ -357,7 +367,7 @@ def _construir_contexto(supabase, user_id: str) -> str:
 
     filas = (
         supabase.table("transacciones")
-        .select("id,fecha,total,tipo,frecuencia,comercio_id,categoria_id,cuenta_id")
+        .select("id,fecha,total,tipo,frecuencia,comercio_id,categoria_id,cuenta_id,credito_consumo_id")
         .eq("user_id", user_id)
         .order("fecha", desc=True)
         .limit(LIMITE_TRANSACCIONES)
@@ -452,6 +462,13 @@ def _construir_contexto(supabase, user_id: str) -> str:
         comercio = comercios.get(fila.get("comercio_id"), "Comercio sin nombre")
         categoria = categorias.get(fila.get("categoria_id"), "Sin categoría")
         cuenta = nombres_cuentas.get(fila.get("cuenta_id"), "Cuenta sin nombre")
+        if fila.get("credito_consumo_id") is not None:
+            detalle.append(
+                f"- {_texto(fila.get('fecha'))[:10]} | Desembolso de crédito de consumo | "
+                f"{_pesos(fila.get('total'))} | NO es ingreso real; se abonó al saldo "
+                f"de {cuenta}"
+            )
+            continue
         if _es_transferencia(comercio):
             clave = (
                 _texto(fila.get("fecha"))[:10],

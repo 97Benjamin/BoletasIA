@@ -53,6 +53,7 @@ type TransactionDetail = {
   accountType: string | null;
   bank: string | null;
   accountBalance: number | null;
+  creditoConsumoId: string | null;
   merchant: string | null;
   category: string | null;
   subcategory: string | null;
@@ -245,6 +246,7 @@ export default function TransactionsScreen() {
     total: t.total,
     cuentaId: t.accountId,
     comercio: t.merchant,
+    esDesembolsoCredito: t.creditoConsumoId !== null,
   }));
   const movimientosDesglose: MovimientoDesglose[] = transactions.map((t, i) => ({
     ...movimientosGrafico[i],
@@ -274,11 +276,13 @@ export default function TransactionsScreen() {
     [...indicesTransferencias(movimientosGrafico)].map((i) => transactions[i].id)
   );
   const tipoDe = (t: TransactionDetail): TipoFiltro | null =>
-    idsTransferencias.has(t.id)
-      ? 'transferencia'
-      : t.type === 'gasto' || t.type === 'ingreso'
-        ? t.type
-        : null;
+    t.creditoConsumoId !== null
+      ? null
+      : idsTransferencias.has(t.id)
+        ? 'transferencia'
+        : t.type === 'gasto' || t.type === 'ingreso'
+          ? t.type
+          : null;
   // Categoría/subcategoría/etiquetas de cada artículo (heredando las de la transacción si
   // no tienen), o de la transacción si no tiene artículos con precio. Es el mismo reparto
   // que usa el Desglose de gastos, para que al tocar una barra salgan los mismos movimientos.
@@ -396,7 +400,7 @@ export default function TransactionsScreen() {
       const tipo = tipoDe(t);
       if (tipo === 'transferencia') {
         if (t.type === 'gasto') suma.transferencia += t.total ?? 0;
-      } else if (tipo) {
+      } else if (tipo && t.creditoConsumoId === null) {
         suma[tipo] += t.total ?? 0;
       }
       return suma;
@@ -832,6 +836,7 @@ export default function TransactionsScreen() {
             String(readId(row, 'subcategoria_id'))
           );
           const id = readId(row, 'id');
+          const creditoConsumoId = readId(row, 'credito_consumo_id');
           const rowItems =
             id === null ? [] : itemsByTransaction.get(String(id)) ?? [];
           const rowTags =
@@ -853,7 +858,14 @@ export default function TransactionsScreen() {
             accountBalance: account
               ? readAmount(account, 'saldo_actual')
               : null,
-            merchant: merchant ? readText(merchant, 'nombre') : null,
+            creditoConsumoId:
+              creditoConsumoId === null ? null : String(creditoConsumoId),
+            merchant:
+              creditoConsumoId !== null
+                ? 'Desembolso de crédito de consumo'
+                : merchant
+                  ? readText(merchant, 'nombre')
+                  : null,
             category: category ? readText(category, 'nombre') : null,
             subcategory: subcategory
               ? readText(subcategory, 'nombre')
@@ -871,6 +883,7 @@ export default function TransactionsScreen() {
                     'fecha',
                     'total',
                     'frecuencia',
+                    'credito_consumo_id',
                   ].includes(key)
               )
               .flatMap(([key, value]) => {
@@ -998,6 +1011,12 @@ export default function TransactionsScreen() {
   }
 
   function abrirEdicion(tx: TransactionDetail) {
+    if (tx.creditoConsumoId !== null) {
+      setError(
+        'El desembolso del crédito se administra desde Mi cuenta y no se puede editar aquí.'
+      );
+      return;
+    }
     setEditTx(tx);
     setETipo(tx.type === 'ingreso' ? 'ingreso' : 'gasto');
     setENombre(tx.merchant ?? '');
@@ -1188,6 +1207,12 @@ export default function TransactionsScreen() {
   }
 
   function eliminarTransaccion(tx: TransactionDetail) {
+    if (tx.creditoConsumoId !== null) {
+      setEDeleteError(
+        'El desembolso del crédito se administra desde Mi cuenta y no se puede eliminar aquí.'
+      );
+      return;
+    }
     // Borrar un ingreso le resta ese monto a la cuenta, que no puede quedar en negativo.
     // Se revisa antes de borrar sus artículos/etiquetas, para no dejarlo a medias.
     if (
@@ -1599,8 +1624,18 @@ export default function TransactionsScreen() {
                 <Text style={styles.total}>
                   {formatAmount(transaction.total)}
                 </Text>
-                <TouchableOpacity onPress={()=>abrirEdicion(transaction)} style={[styles.editButton,{backgroundColor:'#4f46e5',borderColor:'#4f46e5'}]}>
-                  <Text style={[styles.editButtonText,{color:"#ffffff"}]}>✎ Editar</Text>
+                <TouchableOpacity
+                  onPress={() => abrirEdicion(transaction)}
+                  disabled={transaction.creditoConsumoId !== null}
+                  style={[
+                    styles.editButton,
+                    { backgroundColor: '#4f46e5', borderColor: '#4f46e5' },
+                    transaction.creditoConsumoId !== null && { opacity: 0.6 },
+                  ]}
+                >
+                  <Text style={[styles.editButtonText, { color: '#ffffff' }]}>
+                    {transaction.creditoConsumoId !== null ? 'Crédito' : '✎ Editar'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -1613,7 +1648,14 @@ export default function TransactionsScreen() {
 
             <View style={styles.detailsGrid} lightColor="transparent" darkColor="transparent">
               <Detail label="Fecha de transacción" value={formatDate(transaction.date)} fullWidth />
-              <Detail label="Tipo" value={transaction.type} />
+              <Detail
+                label="Tipo"
+                value={
+                  transaction.creditoConsumoId !== null
+                    ? 'Desembolso de crédito (no es ingreso)'
+                    : transaction.type
+                }
+              />
               <Detail label="Categoría" value={transaction.category} />
               <Detail label="Subcategoría" value={transaction.subcategory} />
               <Detail label="Cuenta" value={transaction.account} />

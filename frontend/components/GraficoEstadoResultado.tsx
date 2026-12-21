@@ -18,6 +18,7 @@ export type MovimientoGrafico = {
   total: number | null;
   cuentaId: string | null;
   comercio: string | null;
+  esDesembolsoCredito?: boolean;
 };
 
 export type ModoGrafico = 'resultado' | 'ingresos' | 'gastos';
@@ -44,6 +45,7 @@ export function indicesTransferencias(movimientos: MovimientoGrafico[]) {
   const indices = new Set<number>();
   const pares = new Map<string, { gastos: number[]; ingresos: number[] }>();
   movimientos.forEach((m, i) => {
+    if (m.esDesembolsoCredito) return;
     const comercio = (m.comercio ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
     if (PREFIJOS_TRANSFERENCIA.some((p) => comercio.startsWith(p))) {
       indices.add(i);
@@ -142,13 +144,18 @@ export default function GraficoEstadoResultado({
   );
 
   // Monto por día, con la fecha como texto YYYY-MM-DD, sin contar transferencias.
-  // resultado: neto de las cuentas incluidas. ingresos/gastos: monto de ese tipo en
-  // todas las cuentas (incluye tarjeta de crédito).
+  // resultado: neto de las cuentas incluidas. ingresos/gastos: monto real de ese
+  // tipo en todas las cuentas (incluye tarjeta de crédito).
   const netoPorDia = useMemo(() => {
     const transferencias = indicesTransferencias(movimientos);
     const mapa = new Map<string, number>();
     movimientos.forEach((m, i) => {
-      if (!m.fecha || m.total === null || transferencias.has(i)) return;
+      if (
+        !m.fecha ||
+        m.total === null ||
+        transferencias.has(i)
+      ) return;
+      if (m.esDesembolsoCredito && modo !== 'resultado') return;
       let monto = 0;
       if (modo === 'resultado') {
         if (m.cuentaId === null || !cuentasIncluidas.has(m.cuentaId)) return;
