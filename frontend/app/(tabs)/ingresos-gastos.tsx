@@ -249,7 +249,6 @@ export default function IngresosGastosScreen() {
   const [qCuentaId, setCuentaId] = useState<number | null>(null);
   const [qCuentaDestinoId, setCuentaDestinoId] = useState<number | null>(null);
   const [qCategoriaId, setQCategoriaId] = useState<number | null>(null);
-  const [qSubcatId, setQSubcatId] = useState<number | null>(null);
   const [qTagIds, setQTagIds] = useState<number[]>([]);
   const [qItems, setQItems] = useState<QuickItem[]>([]);
   const [qCreandoEtiqueta, setQCreandoEtiqueta] = useState<number | null>(null);
@@ -969,10 +968,6 @@ export default function IngresosGastosScreen() {
       setError('Escribe un nombre (ej: "Farmacia", "Sueldo freelance").');
       return;
     }
-    if (!esTransferencia && qSubcatId !== null && qCategoriaId === null) {
-      setError('Para subcategoría primero elige una categoría.');
-      return;
-    }
     if (!esTransferencia && qCuentaId === null) {
       setError(
         'Elige la cuenta asociada (crea una en "Mi cuenta" si aún no tienes).'
@@ -1110,7 +1105,7 @@ export default function IngresosGastosScreen() {
             cuenta_id: qCuentaId,
             comercio_id: comercioId,
             categoria_id: qCategoriaId,
-            subcategoria_id: qCategoriaId === null ? null : qSubcatId,
+            subcategoria_id: null,
             tipo: qTipo,
             fecha: qFecha,
             total: String(monto),
@@ -1240,9 +1235,6 @@ export default function IngresosGastosScreen() {
       ? cuentaOptions.find((cuenta) => cuenta.id === pendiente.rec.cuentaId)?.nombre ??
         'Cuenta elegida'
       : 'Sin cuenta';
-  const subcategoriaOptionsFiltradas = subcategoriaOptions.filter(
-    (sub) => sub.categoryId === qCategoriaId
-  );
   const rSubcatOptionsFiltradas = subcategoriaOptions.filter(
     (sub) => sub.categoryId === rCategoriaId
   );
@@ -1491,10 +1483,7 @@ export default function IngresosGastosScreen() {
         >
           <TouchableOpacity
             accessibilityRole="button"
-            onPress={() => {
-              setQCategoriaId(null);
-              setQSubcatId(null);
-            }}
+            onPress={() => setQCategoriaId(null)}
             style={[chipInactivo, qCategoriaId === null && styles.chipActivo]}
           >
             <Text
@@ -1510,10 +1499,7 @@ export default function IngresosGastosScreen() {
             <TouchableOpacity
               key={categoria.id}
               accessibilityRole="button"
-              onPress={() => {
-                setQCategoriaId(categoria.id);
-                setQSubcatId(null);
-              }}
+              onPress={() => setQCategoriaId(categoria.id)}
               style={[chipInactivo, qCategoriaId === categoria.id && styles.chipActivo]}
             >
               <Text
@@ -1527,52 +1513,6 @@ export default function IngresosGastosScreen() {
             </TouchableOpacity>
           ))}
         </ScrollView>
-
-        {qCategoriaId !== null && subcategoriaOptionsFiltradas.length > 0 ? (
-          <>
-            <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-              Subcategoría
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
-              style={styles.chipScroll}
-            >
-              <TouchableOpacity
-                accessibilityRole="button"
-                onPress={() => setQSubcatId(null)}
-                style={[chipInactivo, qSubcatId === null && styles.chipActivo]}
-              >
-                <Text
-                  style={[
-                    chipTextoInactivo,
-                    qSubcatId === null ? styles.chipTextActivo : null,
-                  ]}
-                >
-                  Ninguna
-                </Text>
-              </TouchableOpacity>
-              {subcategoriaOptionsFiltradas.map((subcat) => (
-                <TouchableOpacity
-                  key={subcat.id}
-                  accessibilityRole="button"
-                  onPress={() => setQSubcatId(subcat.id)}
-                  style={[chipInactivo, qSubcatId === subcat.id && styles.chipActivo]}
-                >
-                  <Text
-                    style={[
-                      chipTextoInactivo,
-                      qSubcatId === subcat.id ? styles.chipTextActivo : null,
-                    ]}
-                  >
-                    {subcat.nombre}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </>
-        ) : null}
 
         {etiquetaOptions.length > 0 ? (
           <>
