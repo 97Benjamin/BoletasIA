@@ -1866,7 +1866,11 @@ export default function TransactionsScreen() {
             darkColor="#1f2937"
           >
             <View style={styles.cardHeader} lightColor="transparent" darkColor="transparent">
-              <View lightColor="transparent" darkColor="transparent">
+              <View
+                style={styles.cardHeaderTitle}
+                lightColor="transparent"
+                darkColor="transparent"
+              >
                 <Text style={styles.date} lightColor="#6b7280" darkColor="#9ca3af">
                   {formatDate(transaction.date)}
                 </Text>
@@ -2724,6 +2728,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
   },
+  cardHeaderTitle: {
+    flex: 1,
+    minWidth: 0,
+  },
   date: {
     fontSize: 13,
     marginBottom: 4,
@@ -2731,6 +2739,7 @@ const styles = StyleSheet.create({
   merchant: {
     fontSize: 20,
     fontWeight: '600',
+    flexShrink: 1,
   },
   total: {
     fontSize: 20,

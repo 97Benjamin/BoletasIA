@@ -46,6 +46,7 @@ type CreditoConsumoRow = {
   cuentaId: string;
   monto: number;
   numeroCuotas: number;
+  cuotasPagadas: number;
   tasaMensual: number;
   valorCuota: number;
   fechaDesembolso: string;
@@ -185,6 +186,23 @@ function numeroDesdeDato(value: unknown) {
     return Number(value);
   }
   return null;
+}
+
+function cuotasPagadasCredito(
+  fechaPrimerPago: string,
+  numeroCuotas: number,
+  ultimoPeriodo: string | null
+) {
+  if (!ultimoPeriodo) return 0;
+  const [anioInicio, mesInicio] = fechaPrimerPago
+    .slice(0, 7)
+    .split('-')
+    .map(Number);
+  const [anioFin, mesFin] = ultimoPeriodo.slice(0, 7).split('-').map(Number);
+  if (!anioInicio || !mesInicio || !anioFin || !mesFin) return 0;
+  const meses = (anioFin - anioInicio) * 12 + mesFin - mesInicio;
+  if (meses < 0) return 0;
+  return Math.min(meses + 1, numeroCuotas);
 }
 
 function porcentajeDesdeEntrada(value: string) {
@@ -577,42 +595,83 @@ export default function AccountScreen() {
         if (!isMounted) return;
 
         const rows = (data ?? []) as Record<string, unknown>[];
-        setCreditos(
-          rows.flatMap((row): CreditoConsumoRow[] => {
-            const id = numeroDesdeDato(row.id);
-            const cuentaId = numeroDesdeDato(row.cuenta_id);
-            const monto = numeroDesdeDato(row.monto);
-            const numeroCuotas = numeroDesdeDato(row.numero_cuotas);
-            const tasaMensual = numeroDesdeDato(row.tasa_mensual);
-            const valorCuota = numeroDesdeDato(row.valor_cuota);
-            const fechaDesembolso = row.fecha_desembolso;
-            const fechaPrimerPago = row.fecha_primer_pago;
-            const caeAnual = numeroDesdeDato(row.cae_anual);
-            if (
-              id === null ||
-              cuentaId === null ||
-              monto === null ||
-              numeroCuotas === null ||
-              tasaMensual === null ||
-              valorCuota === null ||
-              typeof fechaDesembolso !== 'string' ||
-              typeof fechaPrimerPago !== 'string' ||
-              caeAnual === null
-            ) {
-              return [];
-            }
-            return [{
+        const creditosBase = rows.flatMap((row): CreditoConsumoRow[] => {
+          const id = numeroDesdeDato(row.id);
+          const cuentaId = numeroDesdeDato(row.cuenta_id);
+          const monto = numeroDesdeDato(row.monto);
+          const numeroCuotas = numeroDesdeDato(row.numero_cuotas);
+          const tasaMensual = numeroDesdeDato(row.tasa_mensual);
+          const valorCuota = numeroDesdeDato(row.valor_cuota);
+          const fechaDesembolso = row.fecha_desembolso;
+          const fechaPrimerPago = row.fecha_primer_pago;
+          const caeAnual = numeroDesdeDato(row.cae_anual);
+          if (
+            id === null ||
+            cuentaId === null ||
+            monto === null ||
+            numeroCuotas === null ||
+            tasaMensual === null ||
+            valorCuota === null ||
+            typeof fechaDesembolso !== 'string' ||
+            typeof fechaPrimerPago !== 'string' ||
+            caeAnual === null
+          ) {
+            return [];
+          }
+          return [
+            {
               id: String(id),
               cuentaId: String(cuentaId),
               monto,
               numeroCuotas,
+              cuotasPagadas: 0,
               tasaMensual,
               valorCuota,
               fechaDesembolso,
               fechaPrimerPago,
               caeAnual,
-            }];
-          })
+            },
+          ];
+        });
+        const idsCreditos = creditosBase.map((credito) => Number(credito.id));
+        if (idsCreditos.length === 0) {
+          setCreditos([]);
+          return;
+        }
+
+        const { data: recurrentesData, error: recurrentesError } =
+          await supabase
+            .from('recurrentes')
+            .select('credito_consumo_id, ultimo_periodo')
+            .in('credito_consumo_id', idsCreditos);
+        if (recurrentesError) throw recurrentesError;
+        if (!isMounted) return;
+
+        const ultimoPeriodoPorCredito = new Map(
+          ((recurrentesData ?? []) as Record<string, unknown>[]).flatMap(
+            (row) => {
+              const id = numeroDesdeDato(row.credito_consumo_id);
+              if (id === null) return [];
+              return [
+                [
+                  String(id),
+                  typeof row.ultimo_periodo === 'string'
+                    ? row.ultimo_periodo
+                    : null,
+                ] as const,
+              ];
+            }
+          )
+        );
+        setCreditos(
+          creditosBase.map((credito) => ({
+            ...credito,
+            cuotasPagadas: cuotasPagadasCredito(
+              credito.fechaPrimerPago,
+              credito.numeroCuotas,
+              ultimoPeriodoPorCredito.get(credito.id) ?? null
+            ),
+          }))
         );
       } catch (error: unknown) {
         if (isMounted) {
@@ -3195,6 +3254,8 @@ export default function AccountScreen() {
             const cuenta = accounts.find(
               (account) => account.id === credito.cuentaId
             );
+            const progresoCuotas =
+              (credito.cuotasPagadas / credito.numeroCuotas) * 100;
             return (
               <View
                 key={credito.id}
@@ -3202,7 +3263,11 @@ export default function AccountScreen() {
                 lightColor="transparent"
                 darkColor="transparent"
               >
-                <View lightColor="transparent" darkColor="transparent">
+                <View
+                  style={styles.creditInfo}
+                  lightColor="transparent"
+                  darkColor="transparent"
+                >
                   <Text style={styles.accountName}>
                     {cuenta?.banco ?? 'Crédito de consumo'}
                   </Text>
@@ -3223,6 +3288,45 @@ export default function AccountScreen() {
                     {formatChileanPesos(credito.valorCuota)} · tasa{' '}
                     {credito.tasaMensual}% mensual · CAE {credito.caeAnual}%
                   </Text>
+                  <Text
+                    style={styles.accountSubtitle}
+                    lightColor="#6b7280"
+                    darkColor="#9ca3af"
+                  >
+                    Costo total (suma de cuotas):{' '}
+                    {formatChileanPesos(
+                      credito.valorCuota * credito.numeroCuotas
+                    )}
+                  </Text>
+                  <Text
+                    style={styles.accountSubtitle}
+                    lightColor="#6b7280"
+                    darkColor="#9ca3af"
+                  >
+                    Cuotas pagadas: {credito.cuotasPagadas} de{' '}
+                    {credito.numeroCuotas}
+                  </Text>
+                  <View
+                    accessibilityRole="progressbar"
+                    accessibilityLabel={`${credito.cuotasPagadas} de ${credito.numeroCuotas} cuotas pagadas`}
+                    accessibilityValue={{
+                      min: 0,
+                      max: credito.numeroCuotas,
+                      now: credito.cuotasPagadas,
+                    }}
+                    style={styles.creditProgressTrack}
+                    lightColor="#e5e7eb"
+                    darkColor="#374151"
+                  >
+                    <View
+                      style={[
+                        styles.creditProgressFill,
+                        { width: `${progresoCuotas}%` },
+                      ]}
+                      lightColor="#4f46e5"
+                      darkColor="#818cf8"
+                    />
+                  </View>
                 </View>
                 <Text style={styles.balanceValue}>
                   {formatChileanPesos(credito.monto)}
@@ -4713,6 +4817,20 @@ const styles = StyleSheet.create({
     gap: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: 'rgba(148, 163, 184, 0.4)',
+  },
+  creditInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  creditProgressTrack: {
+    height: 8,
+    borderRadius: 4,
+    overflow: 'hidden',
+    marginTop: 8,
+  },
+  creditProgressFill: {
+    height: '100%',
+    borderRadius: 4,
   },
   accountInfo: {
     flex: 1,
