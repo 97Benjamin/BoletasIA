@@ -54,6 +54,15 @@ type CreditoConsumoRow = {
   caeAnual: number;
 };
 
+type MetaAhorroRow = {
+  id: number;
+  cuentaId: string;
+  nombre: string;
+  emoticon: string;
+  montoObjetivo: number;
+  montoAhorrado: number;
+};
+
 // Debe coincidir con el CHECK cuentas_tipo_check de la base de datos
 const TIPOS_CUENTA = ['efectivo', 'debito', 'credito', 'ahorro'] as const;
 type TipoCuenta = (typeof TIPOS_CUENTA)[number];
@@ -178,6 +187,13 @@ function inputAmount(value: string) {
   }
   const amount = Number(decimalValue);
   return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function inputNonNegativeAmount(value: string) {
+  const normalized = limpiarMontoParaEstado(value).trim();
+  if (!normalized) return 0;
+  const amount = Number(normalized);
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
 function numeroDesdeDato(value: unknown) {
@@ -354,6 +370,19 @@ export default function AccountScreen() {
   const [creditFechaGeneracion, setCreditFechaGeneracion] = useState(fechaLocalIso());
   const [creditFechaPrimerPago, setCreditFechaPrimerPago] = useState(fechaLocalIso());
   const [creditCaeAnual, setCreditCaeAnual] = useState('');
+  const [metasAhorro, setMetasAhorro] = useState<MetaAhorroRow[]>([]);
+  const [metasAhorroLoading, setMetasAhorroLoading] = useState(false);
+  const [metasAhorroError, setMetasAhorroError] = useState('');
+  const [metasAhorroReload, setMetasAhorroReload] = useState(0);
+  const [metaAhorroModalAbierto, setMetaAhorroModalAbierto] = useState(false);
+  const [metaAhorroEditandoId, setMetaAhorroEditandoId] = useState<number | null>(null);
+  const [metaAhorroNombre, setMetaAhorroNombre] = useState('');
+  const [metaAhorroEmoticon, setMetaAhorroEmoticon] = useState('');
+  const [metaAhorroCuentaId, setMetaAhorroCuentaId] = useState('');
+  const [metaAhorroObjetivo, setMetaAhorroObjetivo] = useState('');
+  const [metaAhorroMontoActual, setMetaAhorroMontoActual] = useState('0');
+  const [metaAhorroSaving, setMetaAhorroSaving] = useState(false);
+  const [metaAhorroFormError, setMetaAhorroFormError] = useState('');
   const authEventReceived = useRef(false);
   const { colorScheme, toggleColorScheme, storageError } = useThemeMode();
   // Pulso global: sube cuando otra pantalla guarda un gasto/cambia el catálogo
@@ -569,6 +598,77 @@ export default function AccountScreen() {
       isMounted = false;
     };
   }, [user, accountsReload, pulsoDatos]);
+
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) {
+      setMetasAhorro([]);
+      setMetasAhorroLoading(false);
+      return;
+    }
+
+    let isMounted = true;
+    setMetasAhorro([]);
+    setMetasAhorroError('');
+    setMetasAhorroLoading(true);
+
+    async function loadMetasAhorro() {
+      try {
+        const { data, error } = await supabase
+          .from('metas_ahorro')
+          .select(
+            'id, cuenta_id, nombre, emoticon, monto_objetivo, monto_ahorrado'
+          )
+          .eq('user_id', userId)
+          .order('creado_en', { ascending: false });
+        if (error) throw error;
+        if (!isMounted) return;
+
+        setMetasAhorro(
+          (data ?? []).flatMap((row): MetaAhorroRow[] => {
+            const id = numeroDesdeDato(row.id);
+            const cuentaId = numeroDesdeDato(row.cuenta_id);
+            const montoObjetivo = numeroDesdeDato(row.monto_objetivo);
+            const montoAhorrado = numeroDesdeDato(row.monto_ahorrado);
+            if (
+              id === null ||
+              cuentaId === null ||
+              typeof row.nombre !== 'string' ||
+              montoObjetivo === null ||
+              montoAhorrado === null
+            ) {
+              return [];
+            }
+            return [
+              {
+                id,
+                cuentaId: String(cuentaId),
+                nombre: row.nombre,
+                emoticon: iconoNormalizado(row.emoticon) ?? '🎯',
+                montoObjetivo,
+                montoAhorrado,
+              },
+            ];
+          })
+        );
+      } catch (error: unknown) {
+        if (isMounted) {
+          setMetasAhorroError(
+            `No se pudieron cargar las metas de ahorro: ${
+              error instanceof Error ? error.message : 'Error desconocido'
+            }`
+          );
+        }
+      } finally {
+        if (isMounted) setMetasAhorroLoading(false);
+      }
+    }
+
+    void loadMetasAhorro();
+    return () => {
+      isMounted = false;
+    };
+  }, [user?.id, metasAhorroReload, pulsoDatos]);
 
   useEffect(() => {
     const userId = user?.id;
@@ -1414,7 +1514,7 @@ export default function AccountScreen() {
       if (error) {
         setAccountsError(
           error.message.includes('foreign key')
-            ? 'No se puede eliminar una cuenta con transacciones o créditos de consumo registrados.'
+            ? 'No se puede eliminar una cuenta con transacciones, créditos de consumo o metas de ahorro vinculadas.'
             : `No se pudo eliminar la cuenta: ${error.message}`
         );
         return;
@@ -1428,6 +1528,128 @@ export default function AccountScreen() {
         }`
       );
     }
+  }
+
+  function abrirMetaAhorroNueva() {
+    const primeraCuentaAhorro = accounts.find(
+      (account) => account.tipo === 'ahorro'
+    );
+    setMetaAhorroEditandoId(null);
+    setMetaAhorroNombre('');
+    setMetaAhorroEmoticon('');
+    setMetaAhorroCuentaId(primeraCuentaAhorro?.id ?? '');
+    setMetaAhorroObjetivo('');
+    setMetaAhorroMontoActual('0');
+    setMetaAhorroFormError('');
+    setMetaAhorroModalAbierto(true);
+  }
+
+  function abrirMetaAhorroEdicion(meta: MetaAhorroRow) {
+    setMetaAhorroEditandoId(meta.id);
+    setMetaAhorroNombre(meta.nombre);
+    setMetaAhorroEmoticon(meta.emoticon === '🎯' ? '' : meta.emoticon);
+    setMetaAhorroCuentaId(meta.cuentaId);
+    setMetaAhorroObjetivo(formatearMontoEnEntrada(String(meta.montoObjetivo)));
+    setMetaAhorroMontoActual(
+      formatearMontoEnEntrada(String(meta.montoAhorrado))
+    );
+    setMetaAhorroFormError('');
+    setMetaAhorroModalAbierto(true);
+  }
+
+  async function guardarMetaAhorro() {
+    if (!user || metaAhorroSaving) return;
+    const nombre = titleCase(metaAhorroNombre);
+    const cuentaId = Number(metaAhorroCuentaId);
+    const cuenta = accounts.find(
+      (account) =>
+        account.id === metaAhorroCuentaId && account.tipo === 'ahorro'
+    );
+    const montoObjetivo = inputAmount(
+      limpiarMontoParaEstado(metaAhorroObjetivo)
+    );
+    const montoAhorrado = inputNonNegativeAmount(metaAhorroMontoActual);
+    if (!nombre) {
+      setMetaAhorroFormError('Escribe un nombre para la meta.');
+      return;
+    }
+    if (!Number.isSafeInteger(cuentaId) || cuentaId <= 0 || !cuenta) {
+      setMetaAhorroFormError('Selecciona una cuenta de ahorro válida.');
+      return;
+    }
+    if (montoObjetivo === null) {
+      setMetaAhorroFormError('Escribe un monto objetivo mayor que cero.');
+      return;
+    }
+    if (montoAhorrado === null) {
+      setMetaAhorroFormError('Escribe un monto ahorrado válido (puede ser 0).');
+      return;
+    }
+
+    setMetaAhorroSaving(true);
+    setMetaAhorroFormError('');
+    setMetasAhorroError('');
+    try {
+      const datosMeta = {
+        nombre,
+        emoticon: iconoNormalizado(metaAhorroEmoticon) ?? '🎯',
+        cuenta_id: cuentaId,
+        monto_objetivo: montoObjetivo,
+        monto_ahorrado: montoAhorrado,
+      };
+      const { error } =
+        metaAhorroEditandoId === null
+          ? await supabase
+              .from('metas_ahorro')
+              .insert({ ...datosMeta, user_id: user.id })
+          : await supabase
+              .from('metas_ahorro')
+              .update(datosMeta)
+              .eq('id', metaAhorroEditandoId)
+              .eq('user_id', user.id);
+      if (error) throw error;
+
+      setMetaAhorroModalAbierto(false);
+      notificarCambio();
+    } catch (saveError: unknown) {
+      setMetaAhorroFormError(
+        `No se pudo guardar la meta: ${
+          saveError instanceof Error ? saveError.message : 'Error desconocido'
+        }`
+      );
+    } finally {
+      setMetaAhorroSaving(false);
+    }
+  }
+
+  function confirmarEliminarMetaAhorro(meta: MetaAhorroRow) {
+    confirmar(
+      'Eliminar meta de ahorro',
+      `¿Eliminar la meta "${meta.nombre}"? El saldo real de la cuenta no se modificará.`,
+      () => {
+        void (async () => {
+          if (!user) return;
+          setMetasAhorroError('');
+          try {
+            const { error } = await supabase
+              .from('metas_ahorro')
+              .delete()
+              .eq('id', meta.id)
+              .eq('user_id', user.id);
+            if (error) throw error;
+            notificarCambio();
+          } catch (deleteError: unknown) {
+            setMetasAhorroError(
+              `No se pudo eliminar la meta: ${
+                deleteError instanceof Error
+                  ? deleteError.message
+                  : 'Error desconocido'
+              }`
+            );
+          }
+        })();
+      }
+    );
   }
 
   async function handleAddAccount() {
@@ -3337,6 +3559,194 @@ export default function AccountScreen() {
         </View>
       ) : null}
 
+      {/* ---- Sección Metas de ahorro ---- */}
+      <View
+        style={styles.cuentasHeader}
+        lightColor="transparent"
+        darkColor="transparent"
+      >
+        <Text style={styles.balanceHeading}>Metas de ahorro</Text>
+        <TouchableOpacity
+          accessibilityRole="button"
+          onPress={abrirMetaAhorroNueva}
+          disabled={!accounts.some((account) => account.tipo === 'ahorro')}
+          style={[
+            styles.addToggle,
+            !accounts.some((account) => account.tipo === 'ahorro') &&
+              styles.disabledButton,
+          ]}
+        >
+          <Text style={styles.addToggleText}>＋ Nueva meta</Text>
+        </TouchableOpacity>
+      </View>
+      <Text
+        style={styles.presSeccionIntro}
+        lightColor="#6b7280"
+        darkColor="#9ca3af"
+      >
+        Asocia cada meta a una cuenta de ahorro y actualiza manualmente cuánto
+        llevas ahorrado. Este progreso es independiente del saldo de la cuenta.
+      </Text>
+
+      {metasAhorroError ? (
+        <View
+          style={styles.balanceCard}
+          lightColor="#ffffff"
+          darkColor="#1f2937"
+        >
+          <Text
+            style={styles.errorInline}
+            lightColor="#b91c1c"
+            darkColor="#fca5a5"
+          >
+            {metasAhorroError}
+          </Text>
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => setMetasAhorroReload((value) => value + 1)}
+            style={styles.retryButton}
+          >
+            <Text style={styles.retryText}>Reintentar</Text>
+          </TouchableOpacity>
+        </View>
+      ) : metasAhorroLoading ? (
+        <ActivityIndicator
+          size="small"
+          color="#4f46e5"
+          style={styles.presLoader}
+        />
+      ) : metasAhorro.length === 0 ? (
+        <View
+          style={styles.balanceCard}
+          lightColor="#ffffff"
+          darkColor="#1f2937"
+        >
+          <Text
+            style={styles.emptyBalance}
+            lightColor="#6b7280"
+            darkColor="#9ca3af"
+          >
+            {accounts.some((account) => account.tipo === 'ahorro')
+              ? 'Aún no tienes metas. Crea una para seguir tu próximo objetivo de ahorro.'
+              : 'Para crear una meta, primero agrega una cuenta de tipo ahorro en la sección Cuentas.'}
+          </Text>
+        </View>
+      ) : (
+        <View>
+          {metasAhorro.map((meta) => {
+            const cuenta = accounts.find(
+              (account) => account.id === meta.cuentaId
+            );
+            const progreso = Math.min(
+              (meta.montoAhorrado / meta.montoObjetivo) * 100,
+              100
+            );
+            const porcentaje = Math.round(progreso);
+            const alcanzada = meta.montoAhorrado >= meta.montoObjetivo;
+            return (
+              <View
+                key={meta.id}
+                style={styles.metaAhorroCard}
+                lightColor="#ffffff"
+                darkColor="#1f2937"
+              >
+                <View
+                  style={styles.presCardTop}
+                  lightColor="transparent"
+                  darkColor="transparent"
+                >
+                  <View
+                    style={styles.presCardInfo}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <Text style={styles.metaAhorroNombre}>
+                      {meta.emoticon} {meta.nombre}
+                    </Text>
+                    <Text
+                      style={styles.presAlcance}
+                      lightColor="#6b7280"
+                      darkColor="#9ca3af"
+                    >
+                      Cuenta: {cuenta?.banco ?? cuenta?.nombre ?? 'Ahorro'}
+                    </Text>
+                  </View>
+                  <Text style={styles.presMontos}>
+                    {formatChileanPesos(meta.montoAhorrado)} /{' '}
+                    {formatChileanPesos(meta.montoObjetivo)}
+                  </Text>
+                </View>
+                <View
+                  accessibilityRole="progressbar"
+                  accessibilityLabel={`${meta.nombre}: ${porcentaje}% de la meta`}
+                  accessibilityValue={{
+                    min: 0,
+                    max: 100,
+                    now: porcentaje,
+                  }}
+                  style={styles.presBarraTrack}
+                  lightColor="#e5e7eb"
+                  darkColor="#374151"
+                >
+                  <View
+                    style={[
+                      styles.presBarraFill,
+                      {
+                        width: `${progreso}%`,
+                        backgroundColor: alcanzada ? '#15803d' : '#4f46e5',
+                      },
+                    ]}
+                    lightColor={alcanzada ? '#15803d' : '#4f46e5'}
+                    darkColor={alcanzada ? '#34d399' : '#818cf8'}
+                  />
+                </View>
+                <View style={styles.presCardPie}>
+                  <Text
+                    style={[
+                      styles.presPct,
+                      {
+                        color: alcanzada
+                          ? colorScheme === 'dark'
+                            ? '#34d399'
+                            : '#15803d'
+                          : colorScheme === 'dark'
+                            ? '#a5b4fc'
+                            : '#4f46e5',
+                      },
+                    ]}
+                  >
+                    {alcanzada ? '¡Meta alcanzada!' : `${porcentaje}% ahorrado`}
+                  </Text>
+                  <View style={styles.presAcciones}>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => abrirMetaAhorroEdicion(meta)}
+                    >
+                      <Text style={[styles.presAccion, presAccionColor]}>
+                        Actualizar
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => confirmarEliminarMetaAhorro(meta)}
+                    >
+                      <Text
+                        style={[
+                          styles.presAccionEliminar,
+                          presAccionEliminarColor,
+                        ]}
+                      >
+                        Eliminar
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      )}
+
       {/* ---- Sección Presupuestos ---- */}
       <View
         style={styles.cuentasHeader}
@@ -4466,6 +4876,200 @@ export default function AccountScreen() {
         </TouchableOpacity>
       </Modal>
 
+      <Modal
+        visible={metaAhorroModalAbierto}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!metaAhorroSaving) setMetaAhorroModalAbierto(false);
+        }}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => {
+            if (!metaAhorroSaving) setMetaAhorroModalAbierto(false);
+          }}
+        >
+          <TouchableOpacity activeOpacity={1} onPress={() => {}}>
+            <View
+              style={styles.modalCard}
+              lightColor="#ffffff"
+              darkColor="#1f2937"
+            >
+              <ScrollView
+                style={styles.presFormScroll}
+                nestedScrollEnabled
+                contentContainerStyle={styles.presFormScrollContent}
+              >
+                <Text style={styles.modalTitle}>
+                  {metaAhorroEditandoId === null
+                    ? 'Nueva meta de ahorro'
+                    : 'Actualizar meta de ahorro'}
+                </Text>
+
+                <Text style={styles.metaAhorroLabel}>Nombre</Text>
+                <TextInput
+                  accessibilityLabel="Nombre de la meta"
+                  style={inputStyle}
+                  value={metaAhorroNombre}
+                  onChangeText={setMetaAhorroNombre}
+                  placeholder="Ej: Viaje al sur"
+                  placeholderTextColor={
+                    colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
+                  }
+                  autoCapitalize="sentences"
+                  maxLength={100}
+                />
+
+                <Text style={styles.metaAhorroLabel}>
+                  Emoticon (opcional)
+                </Text>
+                <TextInput
+                  accessibilityLabel="Emoticon de la meta"
+                  style={inputStyle}
+                  value={metaAhorroEmoticon}
+                  onChangeText={setMetaAhorroEmoticon}
+                  placeholder="🎯"
+                  placeholderTextColor={
+                    colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
+                  }
+                  maxLength={32}
+                />
+
+                <Text style={styles.metaAhorroLabel}>Cuenta de ahorro</Text>
+                <View style={styles.chipFila}>
+                  {accounts
+                    .filter((account) => account.tipo === 'ahorro')
+                    .map((account) => {
+                      const seleccionada = metaAhorroCuentaId === account.id;
+                      return (
+                        <TouchableOpacity
+                          key={account.id}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: seleccionada }}
+                          onPress={() => setMetaAhorroCuentaId(account.id)}
+                          disabled={metaAhorroSaving}
+                          style={
+                            seleccionada
+                              ? styles.tipoChipActivo
+                              : [
+                                  styles.tipoChip,
+                                  {
+                                    backgroundColor:
+                                      colorScheme === 'dark'
+                                        ? '#1e293b'
+                                        : '#e2e8f0',
+                                  },
+                                ]
+                          }
+                        >
+                          <Text
+                            style={[
+                              styles.tipoChipTexto,
+                              seleccionada
+                                ? styles.tipoChipTextoActivo
+                                : {
+                                    color:
+                                      colorScheme === 'dark'
+                                        ? '#e2e8f0'
+                                        : '#111827',
+                                  },
+                            ]}
+                          >
+                            {account.banco ?? account.nombre ?? 'Ahorro'}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                </View>
+
+                <Text style={styles.metaAhorroLabel}>Monto objetivo</Text>
+                <TextInput
+                  accessibilityLabel="Monto objetivo de la meta"
+                  style={inputStyle}
+                  value={metaAhorroObjetivo}
+                  onChangeText={(texto) =>
+                    setMetaAhorroObjetivo(formatearMontoEnEntrada(texto))
+                  }
+                  placeholder="Ej: 500.000"
+                  placeholderTextColor={
+                    colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
+                  }
+                  keyboardType="numeric"
+                />
+
+                <Text style={styles.metaAhorroLabel}>
+                  Monto ahorrado hasta ahora
+                </Text>
+                <TextInput
+                  accessibilityLabel="Monto ahorrado actualmente"
+                  style={inputStyle}
+                  value={metaAhorroMontoActual}
+                  onChangeText={(texto) =>
+                    setMetaAhorroMontoActual(formatearMontoEnEntrada(texto))
+                  }
+                  placeholder="0"
+                  placeholderTextColor={
+                    colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
+                  }
+                  keyboardType="numeric"
+                />
+                <Text
+                  style={styles.metaAhorroAyuda}
+                  lightColor="#6b7280"
+                  darkColor="#9ca3af"
+                >
+                  El avance se registra aquí manualmente; no modifica el saldo
+                  ni crea movimientos en la cuenta.
+                </Text>
+
+                {metaAhorroFormError ? (
+                  <Text
+                    style={styles.modalError}
+                    lightColor="#b91c1c"
+                    darkColor="#fca5a5"
+                  >
+                    {metaAhorroFormError}
+                  </Text>
+                ) : null}
+
+                <View
+                  style={styles.nameActions}
+                  lightColor="transparent"
+                  darkColor="transparent"
+                >
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    onPress={() => void guardarMetaAhorro()}
+                    disabled={metaAhorroSaving}
+                    style={[
+                      styles.confirmButton,
+                      metaAhorroSaving && styles.disabledButton,
+                    ]}
+                  >
+                    <Text style={styles.confirmText}>
+                      {metaAhorroSaving ? 'Guardando...' : 'Guardar meta'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setMetaAhorroModalAbierto(false);
+                      setMetaAhorroFormError('');
+                    }}
+                    disabled={metaAhorroSaving}
+                    style={styles.cancelButton}
+                  >
+                    <Text style={styles.cancelText}>Cancelar</Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
+            </View>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
       {authError ? (
         <Text style={styles.error} lightColor="#b91c1c" darkColor="#fca5a5">
           {authError}
@@ -4919,6 +5523,32 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.1,
     shadowRadius: 10,
+  },
+  metaAhorroCard: {
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 12,
+    elevation: 3,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 10,
+  },
+  metaAhorroNombre: {
+    fontSize: 17,
+    fontWeight: '600',
+  },
+  metaAhorroLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 4,
+    marginBottom: 6,
+  },
+  metaAhorroAyuda: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: -4,
+    marginBottom: 10,
   },
   presCardTop: {
     flexDirection: 'row',
