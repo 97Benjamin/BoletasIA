@@ -26,6 +26,7 @@ import { confirmar } from '@/src/utils/confirmar';
 import { formatChileanPesos } from '@/src/utils/currency';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
+import { esCategoriaIngreso } from '@/src/utils/categorias';
 
 type AccountRow = {
   id: string;
@@ -4166,7 +4167,9 @@ export default function AccountScreen() {
 
                 <Text style={styles.presSeccion}>Categorías</Text>
                 <View style={styles.chipFila}>
-                  {catOptions.map((cat) =>
+                  {catOptions
+                    .filter((cat) => !esCategoriaIngreso(cat.nombre))
+                    .map((cat) =>
                     chipPresupuesto(
                       `cat-${cat.id}`,
                       cat.nombre,

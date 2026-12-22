@@ -34,6 +34,7 @@ import { notificarCambio, usePulsoDatos } from '@/src/utils/cambios';
 import { confirmar } from '@/src/utils/confirmar';
 import { formatChileanPesos } from '@/src/utils/currency';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
+import { esCategoriaIngreso } from '@/src/utils/categorias';
 
 type DatabaseRow = Record<string, unknown>;
 type DatabaseId = string | number;
@@ -1859,6 +1860,14 @@ export default function TransactionsScreen() {
     (sub) => sub.categoryId === eCategoriaId
   );
   const eSubcatOptions = subcategoriaOptionsFiltradas;
+  const categoriasEdicion = categoriaOptions.filter((categoria) =>
+    eTipo === 'ingreso'
+      ? esCategoriaIngreso(categoria.nombre)
+      : !esCategoriaIngreso(categoria.nombre)
+  );
+  const categoriasArticulosEdicion = categoriaOptions.filter(
+    (categoria) => !esCategoriaIngreso(categoria.nombre)
+  );
   // Chips inactivos con buen contraste en ambos temas (igual que en ingresos-gastos)
   const chipInactivo = [
     styles.chip,
@@ -2450,7 +2459,13 @@ export default function TransactionsScreen() {
                   <TouchableOpacity
                     key={tipoOpcion}
                     accessibilityRole="button"
-                    onPress={() => setETipo(tipoOpcion)}
+                    onPress={() => {
+                      if (eTipo !== tipoOpcion) {
+                        setECategoriaId(null);
+                        setESubcatId(null);
+                      }
+                      setETipo(tipoOpcion);
+                    }}
                     style={[chipInactivo, eTipo === tipoOpcion && styles.chipActivo]}
                   >
                     <Text
@@ -2551,7 +2566,7 @@ export default function TransactionsScreen() {
                     Sin categoría
                   </Text>
                 </TouchableOpacity>
-                {categoriaOptions.map((categoria) => (
+                {categoriasEdicion.map((categoria) => (
                   <TouchableOpacity
                     key={categoria.id}
                     accessibilityRole="button"
@@ -2715,7 +2730,7 @@ export default function TransactionsScreen() {
                         contentContainerStyle={styles.chipRow}
                         style={styles.chipScroll}
                       >
-                        {categoriaOptions.map((cat) => (
+                        {categoriasArticulosEdicion.map((cat) => (
                           <TouchableOpacity
                             key={cat.id}
                             accessibilityRole="button"

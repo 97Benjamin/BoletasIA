@@ -22,6 +22,7 @@ import { confirmar } from '@/src/utils/confirmar';
 import { formatChileanPesos } from '@/src/utils/currency';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
+import { esCategoriaIngreso } from '@/src/utils/categorias';
 
 type CuentaOpt = {
   id: number;
@@ -1238,6 +1239,19 @@ export default function IngresosGastosScreen() {
   const rSubcatOptionsFiltradas = subcategoriaOptions.filter(
     (sub) => sub.categoryId === rCategoriaId
   );
+  const categoriasRegistro = categoriaOptions.filter((categoria) =>
+    qTipo === 'ingreso'
+      ? esCategoriaIngreso(categoria.nombre)
+      : !esCategoriaIngreso(categoria.nombre)
+  );
+  const categoriasArticulo = categoriaOptions.filter(
+    (categoria) => !esCategoriaIngreso(categoria.nombre)
+  );
+  const categoriasRecurrente = categoriaOptions.filter((categoria) =>
+    rTipo === 'ingreso'
+      ? esCategoriaIngreso(categoria.nombre)
+      : !esCategoriaIngreso(categoria.nombre)
+  );
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
@@ -1313,6 +1327,7 @@ export default function IngresosGastosScreen() {
               key={tipoOpcion}
               accessibilityRole="button"
               onPress={() => {
+                if (qTipo !== tipoOpcion) setQCategoriaId(null);
                 setQTipo(tipoOpcion);
                 if (tipoOpcion === 'transferencia') {
                   // Preselección cómoda: una cuenta distinta a la de origen
@@ -1495,7 +1510,7 @@ export default function IngresosGastosScreen() {
               Sin categoría
             </Text>
           </TouchableOpacity>
-          {categoriaOptions.map((categoria) => (
+          {categoriasRegistro.map((categoria) => (
             <TouchableOpacity
               key={categoria.id}
               accessibilityRole="button"
@@ -1658,7 +1673,7 @@ export default function IngresosGastosScreen() {
                         Sin categoría
                       </Text>
                     </TouchableOpacity>
-                    {categoriaOptions.map((categoria) => (
+                    {categoriasArticulo.map((categoria) => (
                       <TouchableOpacity
                         key={categoria.id}
                         accessibilityRole="button"
@@ -2158,7 +2173,13 @@ export default function IngresosGastosScreen() {
                   <TouchableOpacity
                     key={tipoOpcion}
                     accessibilityRole="button"
-                    onPress={() => setRTipo(tipoOpcion)}
+                    onPress={() => {
+                      if (rTipo !== tipoOpcion) {
+                        setRCategoriaId(null);
+                        setRSubcatId(null);
+                      }
+                      setRTipo(tipoOpcion);
+                    }}
                     style={[chipInactivo, rTipo === tipoOpcion && styles.chipActivo]}
                   >
                     <Text
@@ -2251,7 +2272,7 @@ export default function IngresosGastosScreen() {
                     Sin categoría
                   </Text>
                 </TouchableOpacity>
-                {categoriaOptions.map((categoria) => (
+                {categoriasRecurrente.map((categoria) => (
                   <TouchableOpacity
                     key={categoria.id}
                     accessibilityRole="button"
