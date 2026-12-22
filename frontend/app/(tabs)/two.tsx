@@ -10,6 +10,10 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import * as XLSX from '@e965/xlsx';
+import { strToU8, zipSync } from 'fflate';
 import GraficoEstadoResultado, {
   indicesTransferencias,
   type CuentaGrafico,
@@ -347,6 +351,44 @@ function tituloTransaccion(tx: TransactionDetail) {
   return `${tipo} ${tx.transferencia.origenCuenta} → ${tx.transferencia.destinoCuenta}`;
 }
 
+type ExportValue = string | number | boolean | null;
+
+type ExportTable = {
+  name: string;
+  headers: string[];
+  rows: ExportValue[][];
+};
+
+function safeSpreadsheetText(value: string) {
+  return /^[\t\r ]*[=+\-@]/.test(value) ? `'${value}` : value;
+}
+
+function csvCell(value: ExportValue) {
+  const text =
+    typeof value === 'string' ? safeSpreadsheetText(value) : value == null ? '' : String(value);
+  return /[;"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function csvTable(table: ExportTable) {
+  return [
+    table.headers.map(csvCell).join(';'),
+    ...table.rows.map((row) => row.map(csvCell).join(';')),
+  ].join('\r\n');
+}
+
+function cuotasCreditoPagadas(
+  fechaPrimerPago: string,
+  numeroCuotas: number,
+  ultimoPeriodo: string | null
+) {
+  if (!ultimoPeriodo) return 0;
+  const [anioInicio, mesInicio] = fechaPrimerPago.slice(0, 7).split('-').map(Number);
+  const [anioFin, mesFin] = ultimoPeriodo.slice(0, 7).split('-').map(Number);
+  if (!anioInicio || !mesInicio || !anioFin || !mesFin) return 0;
+  const meses = (anioFin - anioInicio) * 12 + mesFin - mesInicio;
+  return meses < 0 ? 0 : Math.min(meses + 1, numeroCuotas);
+}
+
 export default function TransactionsScreen() {
   const { colorScheme } = useThemeMode();
   const [user, setUser] = useState<User | null>(null);
@@ -544,6 +586,11 @@ export default function TransactionsScreen() {
   );
   const [transactionsLoading, setTransactionsLoading] = useState(false);
   const [error, setError] = useState('');
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'xlsx' | null>(
+    null
+  );
+  const [exportMessage, setExportMessage] = useState('');
+  const [exportError, setExportError] = useState('');
   const [reload, setReload] = useState(0);
   // Pulso global: re-carga catálogos y transacciones cuando otra pantalla
   // (Escanear, Rápidos, Mi cuenta) cambia datos, y al volver al tab.
@@ -1517,6 +1564,297 @@ export default function TransactionsScreen() {
     );
   }
 
+  async function exportarDatos(formato: 'csv' | 'xlsx') {
+    if (!user || exportingFormat || transactionsLoading) return;
+    if (error) {
+      setExportError(`No se puede exportar hasta cargar los movimientos: ${error}`);
+      return;
+    }
+
+    setExportingFormat(formato);
+    setExportMessage('');
+    setExportError('');
+
+    try {
+      const [cuentasResult, creditosResult] = await Promise.all([
+        supabase
+          .from('cuentas')
+          .select('*')
+          .eq('user_id', user.id)
+          .order('id'),
+        supabase
+          .from('creditos_consumo')
+          .select(
+            'id, cuenta_id, monto, numero_cuotas, tasa_mensual, valor_cuota, fecha_desembolso, fecha_primer_pago, cae_anual'
+          )
+          .eq('user_id', user.id)
+          .order('creado_en', { ascending: false }),
+      ]);
+      const cuentas = rowsOrThrow(cuentasResult.data, cuentasResult.error);
+      const creditos = rowsOrThrow(creditosResult.data, creditosResult.error);
+      const creditIds = creditos
+        .map((credito) => readId(credito, 'id'))
+        .filter((id): id is DatabaseId => id !== null);
+      const recurrentesResult = creditIds.length
+        ? await supabase
+            .from('recurrentes')
+            .select('credito_consumo_id, ultimo_periodo')
+            .eq('user_id', user.id)
+            .in('credito_consumo_id', creditIds)
+        : { data: [], error: null };
+      const recurrentes = rowsOrThrow(
+        recurrentesResult.data,
+        recurrentesResult.error
+      );
+      const ultimoPeriodoPorCredito = new Map(
+        recurrentes.flatMap((recurrente) => {
+          const creditoId = readId(recurrente, 'credito_consumo_id');
+          if (creditoId === null) return [];
+          return [
+            [
+              String(creditoId),
+              readText(recurrente, 'ultimo_periodo'),
+            ] as const,
+          ];
+        })
+      );
+      const cuentasPorId = new Map(
+        cuentas.flatMap((cuenta) => {
+          const id = readId(cuenta, 'id');
+          return id === null ? [] : [[String(id), cuenta] as const];
+        })
+      );
+
+      const movimientosTable: ExportTable = {
+        name: 'Movimientos',
+        headers: [
+          'ID',
+          'Fecha',
+          'Tipo',
+          'Descripción',
+          'Monto',
+          'Cuenta',
+          'Tipo de cuenta',
+          'Banco',
+          'Cuenta de origen',
+          'Cuenta de destino',
+          'Categoría',
+          'Subcategoría',
+          'Etiquetas',
+          'Artículos',
+          'Frecuencia',
+        ],
+        rows: transaccionesFiltradas.map((tx) => [
+          tx.transferencia
+            ? `${tx.transferencia.gastoId}/${tx.transferencia.ingresoId}`
+            : tx.id,
+          tx.date?.slice(0, 10) ?? '',
+          tx.transferencia ? 'Transferencia' : tx.type ?? '',
+          tituloTransaccion(tx),
+          tx.total,
+          tx.transferencia ? '' : tx.account ?? '',
+          tx.transferencia ? '' : tx.accountType ?? '',
+          tx.transferencia ? '' : tx.bank ?? '',
+          tx.transferencia?.origenCuenta ?? '',
+          tx.transferencia?.destinoCuenta ?? '',
+          tx.category ?? '',
+          tx.subcategory ?? '',
+          tx.tags.join(', '),
+          tx.items
+            .map((item) => {
+              const clasificacion = [item.category, item.subcategory]
+                .filter(Boolean)
+                .join(' > ');
+              const precio =
+                item.price === null ? '' : ` (${item.price})`;
+              const categoria = clasificacion ? ` [${clasificacion}]` : '';
+              const etiquetas = item.tags.length
+                ? ` ${item.tags.join(' ')}`
+                : '';
+              return `${item.product}${precio}${categoria}${etiquetas}`;
+            })
+            .join(' | '),
+          tx.frequency ?? '',
+        ]),
+      };
+      const cuentasTable: ExportTable = {
+        name: 'Cuentas',
+        headers: [
+          'ID',
+          'Nombre',
+          'Tipo',
+          'Banco',
+          'Saldo actual',
+          'Cupo',
+          'Día de corte',
+          'Día de pago',
+          'Tasa de crecimiento',
+        ],
+        rows: cuentas.map((cuenta) => [
+          readId(cuenta, 'id'),
+          readText(cuenta, 'nombre') ?? '',
+          readText(cuenta, 'tipo') ?? '',
+          readText(cuenta, 'banco') ?? '',
+          readAmount(cuenta, 'saldo_actual'),
+          readAmount(cuenta, 'cupo'),
+          readAmount(cuenta, 'dia_corte'),
+          readAmount(cuenta, 'dia_pago'),
+          readAmount(cuenta, 'tasa_crecimiento'),
+        ]),
+      };
+      const creditosTable: ExportTable = {
+        name: 'Creditos',
+        headers: [
+          'ID',
+          'Banco de la cuenta asociada',
+          'Monto desembolsado',
+          'Fecha de desembolso',
+          'Primera cuota',
+          'Número de cuotas',
+          'Cuota mensual',
+          'Costo total',
+          'Cuotas pagadas',
+          'Cuotas restantes',
+          'Tasa mensual',
+          'CAE',
+        ],
+        rows: creditos.map((credito) => {
+          const id = readId(credito, 'id');
+          const cuentaId = readId(credito, 'cuenta_id');
+          const monto = readAmount(credito, 'monto');
+          const numeroCuotas = readAmount(credito, 'numero_cuotas');
+          const valorCuota = readAmount(credito, 'valor_cuota');
+          const fechaDesembolso = readText(credito, 'fecha_desembolso');
+          const fechaPrimerPago = readText(credito, 'fecha_primer_pago');
+          const pagadas =
+            id !== null && fechaPrimerPago !== null && numeroCuotas !== null
+              ? cuotasCreditoPagadas(
+                  fechaPrimerPago,
+                  numeroCuotas,
+                  ultimoPeriodoPorCredito.get(String(id)) ?? null
+                )
+              : null;
+          const cuenta =
+            cuentaId === null
+              ? undefined
+              : cuentasPorId.get(String(cuentaId));
+          return [
+            id,
+            readText(cuenta ?? {}, 'banco') ?? '',
+            monto,
+            fechaDesembolso ?? '',
+            fechaPrimerPago ?? '',
+            numeroCuotas,
+            valorCuota,
+            valorCuota !== null && numeroCuotas !== null
+              ? valorCuota * numeroCuotas
+              : null,
+            pagadas,
+            pagadas !== null && numeroCuotas !== null
+              ? numeroCuotas - pagadas
+              : null,
+            readAmount(credito, 'tasa_mensual'),
+            readAmount(credito, 'cae_anual'),
+          ];
+        }),
+      };
+      const tables = [movimientosTable, cuentasTable, creditosTable];
+      const fechaArchivo = formatFecha(new Date());
+      let fileName: string;
+      let fileBytes: Uint8Array;
+      let mimeType: string;
+
+      if (formato === 'csv') {
+        fileName = `bitacorafin_${fechaArchivo}.zip`;
+        mimeType = 'application/zip';
+        fileBytes = zipSync(
+          Object.fromEntries(
+            tables.map((table) => [
+              `${table.name
+                .toLowerCase()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')}.csv`,
+              strToU8(`\uFEFF${csvTable(table)}`),
+            ])
+          ),
+          { level: 6 }
+        );
+      } else {
+        fileName = `bitacorafin_${fechaArchivo}.xlsx`;
+        mimeType =
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        const workbook = XLSX.utils.book_new();
+        tables.forEach((table) => {
+          const rows = table.rows.map((row) =>
+            row.map((value) =>
+              typeof value === 'string' ? safeSpreadsheetText(value) : value
+            )
+          );
+          const worksheet = XLSX.utils.aoa_to_sheet([
+            table.headers,
+            ...rows,
+          ]);
+          worksheet['!cols'] = table.headers.map((header) => ({
+            wch: Math.min(Math.max(header.length + 2, 14), 36),
+          }));
+          XLSX.utils.book_append_sheet(workbook, worksheet, table.name);
+        });
+        const workbookData = XLSX.write(workbook, {
+          bookType: 'xlsx',
+          type: 'array',
+        });
+        fileBytes =
+          workbookData instanceof Uint8Array
+            ? workbookData
+            : new Uint8Array(workbookData);
+      }
+
+      if (Platform.OS === 'web') {
+        const buffer = new ArrayBuffer(fileBytes.byteLength);
+        new Uint8Array(buffer).set(fileBytes);
+        const blob = new Blob([buffer], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = fileName;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } else {
+        if (!(await Sharing.isAvailableAsync())) {
+          throw new Error('Compartir archivos no está disponible en este dispositivo.');
+        }
+        const file = new File(Paths.cache, fileName);
+        file.create({ intermediates: true, overwrite: true });
+        file.write(fileBytes);
+        await Sharing.shareAsync(file.uri, {
+          mimeType,
+          dialogTitle:
+            formato === 'csv'
+              ? 'Compartir exportación CSV'
+              : 'Compartir archivo Excel',
+        });
+      }
+
+      setExportMessage(
+        formato === 'csv'
+          ? 'Listo: ZIP con CSV de movimientos, cuentas y créditos generado.'
+          : 'Listo: Excel con hojas de movimientos, cuentas y créditos generado.'
+      );
+    } catch (exportError: unknown) {
+      setExportError(
+        `No se pudo exportar la información: ${
+          exportError instanceof Error
+            ? exportError.message
+            : 'Error desconocido'
+        }`
+      );
+    } finally {
+      setExportingFormat(null);
+    }
+  }
+
   const subcategoriaOptionsFiltradas = subcategoriaOptions.filter(
     (sub) => sub.categoryId === eCategoriaId
   );
@@ -1588,6 +1926,56 @@ export default function TransactionsScreen() {
       <Text style={styles.subtitle} lightColor="#6b7280" darkColor="#9ca3af">
         Historial de movimientos de tu cuenta
       </Text>
+
+      <View
+        style={styles.exportActions}
+        lightColor="transparent"
+        darkColor="transparent"
+      >
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Exportar CSV de movimientos, cuentas y créditos"
+          onPress={() => void exportarDatos('csv')}
+          disabled={exportingFormat !== null || transactionsLoading}
+          style={[
+            styles.exportButton,
+            (exportingFormat !== null || transactionsLoading) &&
+              styles.exportButtonDisabled,
+          ]}
+        >
+          <Text style={styles.exportButtonText}>
+            {exportingFormat === 'csv' ? 'Preparando CSV...' : 'Exportar CSV'}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Exportar Excel de movimientos, cuentas y créditos"
+          onPress={() => void exportarDatos('xlsx')}
+          disabled={exportingFormat !== null || transactionsLoading}
+          style={[
+            styles.exportButton,
+            styles.exportExcelButton,
+            (exportingFormat !== null || transactionsLoading) &&
+              styles.exportButtonDisabled,
+          ]}
+        >
+          <Text style={styles.exportButtonText}>
+            {exportingFormat === 'xlsx' ? 'Preparando Excel...' : 'Exportar Excel'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+      <Text style={styles.exportHint} lightColor="#6b7280" darkColor="#9ca3af">
+        Los movimientos respetan los filtros activos. El CSV se descarga como ZIP con tres archivos.
+      </Text>
+      {exportError ? (
+        <Text style={styles.error} lightColor="#b91c1c" darkColor="#fca5a5">
+          {exportError}
+        </Text>
+      ) : exportMessage ? (
+        <Text style={styles.exportSuccess} lightColor="#15803d" darkColor="#34d399">
+          {exportMessage}
+        </Text>
+      ) : null}
 
       {transactionsLoading ? (
         <View style={styles.messageCard} lightColor="#ffffff" darkColor="#1f2937">
@@ -2711,6 +3099,41 @@ const styles = StyleSheet.create({
     fontSize: 16,
     marginTop: 6,
     marginBottom: 24,
+  },
+  exportActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 8,
+  },
+  exportButton: {
+    alignItems: 'center',
+    backgroundColor: '#4f46e5',
+    borderRadius: 10,
+    flexGrow: 1,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  exportExcelButton: {
+    backgroundColor: '#15803d',
+  },
+  exportButtonDisabled: {
+    opacity: 0.55,
+  },
+  exportButtonText: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  exportHint: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginBottom: 12,
+  },
+  exportSuccess: {
+    fontSize: 14,
+    marginBottom: 12,
+    textAlign: 'center',
   },
   card: {
     borderRadius: 16,
