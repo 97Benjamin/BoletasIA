@@ -15,8 +15,16 @@ export default function TabLayout() {
     <Tabs
       screenOptions={{
         tabBarActiveTintColor: Colors[colorScheme].tint,
+        tabBarInactiveTintColor: colorScheme === 'dark' ? '#9ca3af' : '#6b7280',
+        tabBarStyle: {
+          backgroundColor: Colors[colorScheme].background,
+          borderTopColor: colorScheme === 'dark' ? '#1f2937' : '#e5e7eb',
+        },
         headerShown: false,
-        sceneStyle: { paddingTop: insets.top },
+        sceneStyle: {
+          paddingTop: insets.top,
+          backgroundColor: Colors[colorScheme].background,
+        },
       }}>
       <Tabs.Screen
         name="index"

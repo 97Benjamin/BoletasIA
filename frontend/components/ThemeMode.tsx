@@ -62,9 +62,10 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
 
+    const backgroundColor = colorScheme === 'dark' ? '#000000' : '#ffffff';
     document.documentElement.style.colorScheme = colorScheme;
-    document.body.style.backgroundColor =
-      colorScheme === 'dark' ? '#000000' : '#ffffff';
+    document.documentElement.style.backgroundColor = backgroundColor;
+    document.body.style.backgroundColor = backgroundColor;
   }, [colorScheme]);
 
   const toggleColorScheme = useCallback(async () => {
