@@ -184,6 +184,59 @@ export default function GraficoEstadoResultado({
   const diasDelMes = new Date(mes.anio, mes.mes + 1, 0).getDate();
   const esMesActual = claveMes === hoyStr.slice(0, 7);
   const puedeRetroceder = claveMes > mesMinimo;
+  const comparacionMensual = useMemo(() => {
+    if (!esFlujo) return null;
+
+    const mesAnterior = new Date(mes.anio, mes.mes - 1, 1);
+    const claveMesAnterior = `${mesAnterior.getFullYear()}-${pad2(
+      mesAnterior.getMonth() + 1
+    )}`;
+    const diasMesAnterior = new Date(
+      mesAnterior.getFullYear(),
+      mesAnterior.getMonth() + 1,
+      0
+    ).getDate();
+    const diaFinalActual = esMesActual
+      ? Number(hoyStr.slice(8, 10))
+      : diasDelMes;
+    const diaFinalAnterior = esMesActual
+      ? Math.min(diaFinalActual, diasMesAnterior)
+      : diasMesAnterior;
+    const totalHastaDia = (clave: string, diaFinal: number) => {
+      let total = 0;
+      for (let dia = 1; dia <= diaFinal; dia++) {
+        total += netoPorDia.get(`${clave}-${pad2(dia)}`) ?? 0;
+      }
+      return total;
+    };
+    const totalActual = totalHastaDia(claveMes, diaFinalActual);
+    const totalAnterior = totalHastaDia(claveMesAnterior, diaFinalAnterior);
+    const nombreMesAnterior = new Intl.DateTimeFormat('es-CL', {
+      month: 'long',
+      year: 'numeric',
+    }).format(mesAnterior);
+
+    return {
+      totalActual,
+      totalAnterior,
+      diferencia: totalActual - totalAnterior,
+      diaFinalActual,
+      diaFinalAnterior,
+      esMesActual,
+      nombreMesAnterior:
+        nombreMesAnterior.charAt(0).toUpperCase() +
+        nombreMesAnterior.slice(1),
+    };
+  }, [
+    claveMes,
+    diasDelMes,
+    esFlujo,
+    esMesActual,
+    mes.anio,
+    mes.mes,
+    netoPorDia,
+    hoyStr,
+  ]);
 
   // resultado: total al cierre de cada día, reconstruido hacia atrás desde el saldo actual.
   // Como se ignoran las transferencias, solo el punto de hoy coincide con el total de Inicio.
@@ -312,6 +365,77 @@ export default function GraficoEstadoResultado({
           <Text style={[styles.resumenValor, { color: colorValor(puntoActivo.valor) }]}>
             {formatChileanPesos(puntoActivo.valor)}
           </Text>
+        </View>
+      ) : null}
+
+      {comparacionMensual ? (
+        <View
+          accessibilityLabel={
+            modo === 'ingresos'
+              ? 'Comparación mensual de ingresos'
+              : 'Comparación mensual de gastos'
+          }
+          style={styles.comparacion}
+        >
+          <Text style={[styles.comparacionPeriodo, { color: colores.secundario }]}>
+            Comparación mensual
+          </Text>
+          <Text style={[styles.comparacionAnterior, { color: colores.secundario }]}>
+            {nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1)}{' '}
+            {comparacionMensual.esMesActual
+              ? `(1–${comparacionMensual.diaFinalActual}):`
+              : '(mes completo):'}
+            {' '}
+            {formatChileanPesos(comparacionMensual.totalActual)}
+          </Text>
+          <Text style={[styles.comparacionAnterior, { color: colores.secundario }]}>
+            {comparacionMensual.nombreMesAnterior}{' '}
+            {comparacionMensual.esMesActual
+              ? `(1–${comparacionMensual.diaFinalAnterior}):`
+              : '(mes completo):'}
+            {' '}
+            {formatChileanPesos(comparacionMensual.totalAnterior)}
+          </Text>
+          {comparacionMensual.totalAnterior === 0 ? (
+            <Text style={[styles.comparacionCambio, { color: colores.secundario }]}>
+              {comparacionMensual.totalActual === 0
+                ? 'Sin movimientos en ambos períodos'
+                : 'Sin base anterior para calcular la variación'}
+            </Text>
+          ) : (
+            <Text
+              style={[
+                styles.comparacionCambio,
+                {
+                  color:
+                    comparacionMensual.diferencia === 0
+                      ? colores.secundario
+                      : (modo === 'ingresos'
+                          ? comparacionMensual.diferencia > 0
+                          : comparacionMensual.diferencia < 0)
+                        ? colores.verde
+                        : colores.rojo,
+                },
+              ]}
+            >
+              {comparacionMensual.diferencia === 0
+                ? 'Sin cambio'
+                : `${modo === 'ingresos' ? 'Ingresos' : 'Gastos'} ${
+                    comparacionMensual.diferencia > 0 ? 'subieron' : 'bajaron'
+                  } ${formatChileanPesos(
+                    Math.abs(comparacionMensual.diferencia)
+                  )} (${comparacionMensual.diferencia > 0 ? '+' : '-'}${new Intl.NumberFormat(
+                    'es-CL',
+                    { maximumFractionDigits: 1 }
+                  ).format(
+                    Math.abs(
+                      (comparacionMensual.diferencia /
+                        comparacionMensual.totalAnterior) *
+                        100
+                    )
+                  )}%)`}
+            </Text>
+          )}
         </View>
       ) : null}
 
@@ -459,6 +583,22 @@ const styles = StyleSheet.create({
   resumenValor: {
     fontSize: 22,
     fontWeight: '700',
+  },
+  comparacion: {
+    marginBottom: 8,
+  },
+  comparacionPeriodo: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  comparacionAnterior: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  comparacionCambio: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 2,
   },
   tooltip: {
     position: 'absolute',
