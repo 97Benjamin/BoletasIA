@@ -23,6 +23,7 @@ import GraficoGastosPorGrupo, {
   type MovimientoDesglose,
   type SeleccionDesglose,
 } from '@/components/GraficoGastosPorGrupo';
+import ProyeccionSaldo from '@/components/ProyeccionSaldo';
 import SelectorFecha from '@/components/SelectorFecha';
 import type { User } from '@supabase/supabase-js';
 import { Redirect } from 'expo-router';
@@ -2007,11 +2008,42 @@ export default function TransactionsScreen() {
           </TouchableOpacity>
         </View>
       ) : transactions.length === 0 ? (
-        <View style={styles.messageCard} lightColor="#ffffff" darkColor="#1f2937">
-          <Text style={styles.message} lightColor="#6b7280" darkColor="#9ca3af">
-            Todavía no tienes transacciones registradas.
-          </Text>
-        </View>
+        <>
+          <View style={styles.toggleContainer}>
+            <TouchableOpacity
+              onPress={() => setVista('movimientos')}
+              style={[styles.toggleButton, vista === 'movimientos' && styles.toggleButtonActive]}
+            >
+              <Text style={vista === 'movimientos' ? styles.toggleTextActive : styles.toggleText}>
+                Movimientos
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setVista('resumen')}
+              style={[styles.toggleButton, vista === 'resumen' && styles.toggleButtonActive]}
+            >
+              <Text style={vista === 'resumen' ? styles.toggleTextActive : styles.toggleText}>
+                Resumen
+              </Text>
+            </TouchableOpacity>
+          </View>
+          {vista === 'resumen' && user?.id ? (
+            <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+              <Text style={styles.sectionTitle}>Proyección de saldo</Text>
+              <ProyeccionSaldo
+                userId={user.id}
+                cuentas={cuentasGrafico}
+                colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
+              />
+            </View>
+          ) : (
+            <View style={styles.messageCard} lightColor="#ffffff" darkColor="#1f2937">
+              <Text style={styles.message} lightColor="#6b7280" darkColor="#9ca3af">
+                Todavía no tienes transacciones registradas.
+              </Text>
+            </View>
+          )}
+        </>
       ) : (
         <>
           <View style={styles.toggleContainer}>
@@ -2025,6 +2057,16 @@ export default function TransactionsScreen() {
 
           {vista === 'resumen' ? (
             <>
+              {user?.id ? (
+                <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+                  <Text style={styles.sectionTitle}>Proyección de saldo</Text>
+                  <ProyeccionSaldo
+                    userId={user.id}
+                    cuentas={cuentasGrafico}
+                    colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
+                  />
+                </View>
+              ) : null}
               {([
                 { modo: 'resultado', titulo: 'Estado de resultados' },
                 { modo: 'ingresos', titulo: 'Ingresos' },
