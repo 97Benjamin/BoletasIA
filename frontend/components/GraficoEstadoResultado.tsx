@@ -27,6 +27,10 @@ export type CuentaGrafico = {
   id: string;
   tipo: string | null;
   saldo: number | null;
+  nombre?: string | null;
+  banco?: string | null;
+  diaCorte?: number | null;
+  diaPago?: number | null;
 };
 
 type Props = {

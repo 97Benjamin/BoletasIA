@@ -24,6 +24,7 @@ import { supabase } from '@/src/services/supabase';
 import { notificarCambio, usePulsoDatos } from '@/src/utils/cambios';
 import { confirmar } from '@/src/utils/confirmar';
 import { formatChileanPesos } from '@/src/utils/currency';
+import { cicloFacturacionActual } from '@/src/utils/facturacion-tarjeta';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
 import { esCategoriaIngreso } from '@/src/utils/categorias';
@@ -40,6 +41,12 @@ type AccountRow = {
   diaCorte: number | null;
   diaPago: number | null;
   tasaCrecimiento: number | null;
+};
+
+type FacturacionTarjeta = {
+  monto: number;
+  inicio: string;
+  fin: string;
 };
 
 type CreditoConsumoRow = {
@@ -226,6 +233,15 @@ function fechaLocalIso(date = new Date()) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+function fechaCorta(iso: string) {
+  const [anio, mes, dia] = iso.split('-').map(Number);
+  if (!anio || !mes || !dia) return iso;
+  return new Date(anio, mes - 1, dia).toLocaleDateString('es-CL', {
+    day: 'numeric',
+    month: 'short',
+  });
+}
+
 function fechaIsoValida(value: string) {
   const parts = value.split('-').map(Number);
   return (
@@ -331,6 +347,11 @@ export default function AccountScreen() {
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [accountsError, setAccountsError] = useState('');
   const [accountsReload, setAccountsReload] = useState(0);
+  const [facturacionTarjetas, setFacturacionTarjetas] = useState<
+    Record<string, FacturacionTarjeta>
+  >({});
+  const [facturacionLoading, setFacturacionLoading] = useState(false);
+  const [facturacionError, setFacturacionError] = useState('');
   const [profileName, setProfileName] = useState<string | null>(null);
   const [profileError, setProfileError] = useState('');
   const [editingProfile, setEditingProfile] = useState(false);
@@ -591,6 +612,125 @@ export default function AccountScreen() {
       isMounted = false;
     };
   }, [user, accountsReload, pulsoDatos]);
+
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) {
+      setFacturacionTarjetas({});
+      setFacturacionLoading(false);
+      setFacturacionError('');
+      return;
+    }
+    if (accountsLoading) {
+      setFacturacionLoading(true);
+      return;
+    }
+
+    const tarjetas = accounts.filter(
+      (account) =>
+        account.tipo === 'credito' &&
+        account.diaCorte !== null &&
+        Number.isInteger(account.diaCorte) &&
+        account.diaCorte >= 1 &&
+        account.diaCorte <= 31
+    );
+    const accountIds = tarjetas
+      .map((account) => Number(account.id))
+      .filter((id) => Number.isSafeInteger(id) && id > 0);
+    if (accountIds.length === 0) {
+      setFacturacionTarjetas({});
+      setFacturacionLoading(false);
+      setFacturacionError('');
+      return;
+    }
+
+    let isMounted = true;
+    setFacturacionLoading(true);
+    setFacturacionError('');
+    const ciclos = new Map(
+      tarjetas.map((account) => [
+        account.id,
+      cicloFacturacionActual(account.diaCorte!),
+      ])
+    );
+    const fechasInicio = [...ciclos.values()].map((ciclo) => ciclo.inicio);
+    const fechasFin = [...ciclos.values()].map((ciclo) => ciclo.fin);
+    const fechaInicio = fechasInicio.sort()[0];
+    const fechaFin = fechasFin.sort().slice(-1)[0];
+
+    async function loadFacturacion() {
+      try {
+        const { data, error } = await supabase
+          .from('transacciones')
+          .select('cuenta_id, fecha, total')
+          .eq('user_id', userId)
+          .eq('tipo', 'gasto')
+          .in('cuenta_id', accountIds)
+          .gte('fecha', fechaInicio)
+          .lte('fecha', fechaFin);
+        if (error) throw error;
+        if (!isMounted) return;
+
+        const montos: Record<string, number> = {};
+        for (const account of tarjetas) {
+          const ciclo = ciclos.get(account.id);
+          if (!ciclo) continue;
+          montos[account.id] = 0;
+        }
+        for (const row of data ?? []) {
+          const cuentaId =
+            typeof row.cuenta_id === 'number' ||
+            typeof row.cuenta_id === 'string'
+              ? String(row.cuenta_id)
+              : null;
+          const fecha =
+            typeof row.fecha === 'string' ? row.fecha.slice(0, 10) : null;
+          const monto = numeroDesdeDato(row.total);
+          const ciclo = cuentaId ? ciclos.get(cuentaId) : null;
+          if (
+            !cuentaId ||
+            !fecha ||
+            monto === null ||
+            !ciclo ||
+            fecha <= ciclo.inicio ||
+            fecha > ciclo.fin
+          ) {
+            continue;
+          }
+          montos[cuentaId] = (montos[cuentaId] ?? 0) + monto;
+        }
+        setFacturacionTarjetas(
+          Object.fromEntries(
+            tarjetas.flatMap((account) => {
+              const ciclo = ciclos.get(account.id);
+              return ciclo
+                ? [[
+                    account.id,
+                    { ...ciclo, monto: montos[account.id] ?? 0 },
+                  ]]
+                : [];
+            })
+          )
+        );
+      } catch (error: unknown) {
+        if (isMounted) {
+          setFacturacionTarjetas({});
+          setFacturacionError(
+            `No se pudo calcular lo facturado: ${
+              error instanceof Error ? error.message : 'Error desconocido'
+            }`
+          );
+        }
+      } finally {
+        if (isMounted) setFacturacionLoading(false);
+      }
+    }
+
+    void loadFacturacion();
+    return () => {
+      isMounted = false;
+    };
+  }, [user?.id, accounts, accountsLoading, pulsoDatos, accountsReload]);
 
   useEffect(() => {
     const userId = user?.id;
@@ -3199,6 +3339,68 @@ export default function AccountScreen() {
                         >
                           Deuda {formatChileanPesos(deuda ?? 0)}
                         </Text>
+                        {account.diaCorte === null ? (
+                          <Text
+                            style={styles.creditoLinea}
+                            lightColor="#6b7280"
+                            darkColor="#9ca3af"
+                          >
+                            Configura el día de corte para ver lo facturado
+                          </Text>
+                        ) : facturacionLoading ? (
+                          <Text
+                            style={styles.creditoLinea}
+                            lightColor="#6b7280"
+                            darkColor="#9ca3af"
+                          >
+                            Calculando facturación...
+                          </Text>
+                        ) : facturacionError ? (
+                          <>
+                            <Text
+                              style={styles.errorInline}
+                              lightColor="#b91c1c"
+                              darkColor="#fca5a5"
+                            >
+                              {facturacionError}
+                            </Text>
+                            <TouchableOpacity
+                              accessibilityRole="button"
+                              onPress={() =>
+                                setAccountsReload((reload) => reload + 1)
+                              }
+                            >
+                              <Text
+                                style={styles.retryText}
+                                lightColor="#4f46e5"
+                                darkColor="#a5b4fc"
+                              >
+                                Reintentar
+                              </Text>
+                            </TouchableOpacity>
+                          </>
+                        ) : facturacionTarjetas[account.id] ? (
+                          <Text
+                            style={styles.creditoLinea}
+                            lightColor="#6b7280"
+                            darkColor="#9ca3af"
+                          >
+                            Facturado (
+                            {fechaCorta(facturacionTarjetas[account.id].inicio)}–
+                            {fechaCorta(facturacionTarjetas[account.id].fin)}):{' '}
+                            {formatChileanPesos(
+                              facturacionTarjetas[account.id].monto
+                            )}
+                          </Text>
+                        ) : (
+                          <Text
+                            style={styles.creditoLinea}
+                            lightColor="#6b7280"
+                            darkColor="#9ca3af"
+                          >
+                            Facturación no disponible
+                          </Text>
+                        )}
                         <Text style={styles.balanceValue}>
                           Disponible {formatChileanPesos(disponible)}
                         </Text>
