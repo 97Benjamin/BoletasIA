@@ -3,9 +3,10 @@ import {
   ActivityIndicator,
   StyleSheet,
   TouchableOpacity,
+  View,
 } from 'react-native';
 import type { CuentaGrafico } from '@/components/GraficoEstadoResultado';
-import { Text, View } from '@/components/Themed';
+import { Text } from '@/components/Themed';
 import { supabase } from '@/src/services/supabase';
 import { usePulsoDatos } from '@/src/utils/cambios';
 import { formatChileanPesos } from '@/src/utils/currency';
@@ -21,6 +22,16 @@ type Recurrente = {
   fechaInicio: string | null;
   cantidadCuotas: number | null;
   creditoConsumoId: number | null;
+};
+
+type CreditoConsumo = {
+  id: string;
+  cuentaId: string;
+  valorCuota: number;
+  numeroCuotas: number;
+  fechaPrimerPago: string;
+  ultimoPeriodo: string | null;
+  nombre: string;
 };
 
 type MovimientoProyectado = {
@@ -76,6 +87,18 @@ function diferenciaMeses(inicio: string, fin: string) {
   return (anioFin - anioInicio) * 12 + mesFin - mesInicio;
 }
 
+function cuotasPagadasCredito(
+  fechaPrimerPago: string,
+  numeroCuotas: number,
+  ultimoPeriodo: string | null
+) {
+  if (!ultimoPeriodo) return 0;
+  const meses = diferenciaMeses(fechaPrimerPago, ultimoPeriodo);
+  return meses === null || meses < 0
+    ? 0
+    : Math.min(meses + 1, numeroCuotas);
+}
+
 function parsearRecurrente(row: Record<string, unknown>): Recurrente | null {
   const tipo = row.tipo;
   const nombre = row.nombre;
@@ -115,8 +138,45 @@ function parsearRecurrente(row: Record<string, unknown>): Recurrente | null {
   };
 }
 
+function parsearCreditoConsumo(
+  row: Record<string, unknown>
+): Omit<CreditoConsumo, 'ultimoPeriodo' | 'nombre'> | null {
+  const numero = (value: unknown) => {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) {
+      return Number(value);
+    }
+    return null;
+  };
+  const id = numero(row.id);
+  const cuentaId = numero(row.cuenta_id);
+  const valorCuota = numero(row.valor_cuota);
+  const numeroCuotas = numero(row.numero_cuotas);
+  const fechaPrimerPago = row.fecha_primer_pago;
+  if (
+    id === null ||
+    cuentaId === null ||
+    valorCuota === null ||
+    valorCuota <= 0 ||
+    numeroCuotas === null ||
+    numeroCuotas <= 0 ||
+    typeof fechaPrimerPago !== 'string' ||
+    desdeIso(fechaPrimerPago) === null
+  ) {
+    return null;
+  }
+  return {
+    id: String(id),
+    cuentaId: String(cuentaId),
+    valorCuota,
+    numeroCuotas,
+    fechaPrimerPago,
+  };
+}
+
 function crearMovimientos(
   recurrentes: Recurrente[],
+  creditos: CreditoConsumo[],
   cuentasIncluidas: Map<string, CuentaGrafico>,
   hoy: Date,
   fin: Date
@@ -124,54 +184,63 @@ function crearMovimientos(
   const hoyIso = fechaIso(hoy);
   const finIso = fechaIso(fin);
   const movimientos: MovimientoProyectado[] = [];
+  const agregarMovimiento = (
+    fechaProgramada: Date,
+    tipo: 'ingreso' | 'gasto',
+    nombre: string,
+    monto: number,
+    cuentaId: string
+  ) => {
+    const fechaProgramadaIso = fechaIso(fechaProgramada);
+    const vencido = fechaProgramadaIso < hoyIso;
+    const fecha = vencido ? hoyIso : fechaProgramadaIso;
+    const cuenta = cuentasIncluidas.get(cuentaId);
+    if (fecha > finIso || !cuenta) return;
+    movimientos.push({
+      fecha,
+      tipo,
+      nombre,
+      monto,
+      cuentaTipo: cuenta.tipo ?? '',
+      vencido,
+    });
+  };
 
   for (const recurrente of recurrentes) {
     if (
       recurrente.frecuencia !== 'mensual' ||
+      recurrente.creditoConsumoId !== null ||
       recurrente.cuentaId === null ||
       !cuentasIncluidas.has(recurrente.cuentaId)
     ) {
       continue;
     }
 
-    const agregarMovimiento = (fechaProgramada: Date) => {
-      const fechaProgramadaIso = fechaIso(fechaProgramada);
-      const vencido = fechaProgramadaIso < hoyIso;
-      const fecha = vencido ? hoyIso : fechaProgramadaIso;
-      if (fecha > finIso) return;
-      movimientos.push({
-        fecha,
-        tipo: recurrente.tipo,
-        nombre: recurrente.nombre,
-        monto: recurrente.monto,
-        cuentaTipo: cuentasIncluidas.get(recurrente.cuentaId!)?.tipo ?? '',
-        vencido,
-      });
-    };
-
-    if (recurrente.creditoConsumoId !== null) {
+    if (recurrente.fechaInicio && recurrente.cantidadCuotas !== null) {
       const inicio = recurrente.fechaInicio
         ? desdeIso(recurrente.fechaInicio)
         : null;
       const cantidad = recurrente.cantidadCuotas;
       if (!inicio || cantidad === null || cantidad <= 0) continue;
 
-      const inicioIso = fechaIso(inicio);
-      const mesesResueltos =
-        recurrente.ultimoPeriodo === null
-          ? 0
-          : diferenciaMeses(inicioIso, recurrente.ultimoPeriodo);
-      const cuotasResueltas =
-        mesesResueltos === null || mesesResueltos < 0
-          ? 0
-          : Math.min(mesesResueltos + 1, cantidad);
-      for (let numeroCuota = cuotasResueltas + 1; numeroCuota <= cantidad; numeroCuota += 1) {
+      const cuotasPagadas = cuotasPagadasCredito(
+        recurrente.fechaInicio,
+        cantidad,
+        recurrente.ultimoPeriodo
+      );
+      for (let numeroCuota = cuotasPagadas + 1; numeroCuota <= cantidad; numeroCuota += 1) {
         const fecha = fechaMensual(
           inicio.getFullYear(),
           inicio.getMonth() + numeroCuota - 1,
           inicio.getDate()
         );
-        agregarMovimiento(fecha);
+        agregarMovimiento(
+          fecha,
+          recurrente.tipo,
+          recurrente.nombre,
+          recurrente.monto,
+          recurrente.cuentaId
+        );
       }
       continue;
     }
@@ -199,7 +268,38 @@ function crearMovimientos(
       const fecha = fechaMensual(mes.getFullYear(), mes.getMonth(), dia);
       if (fechaInicio !== null && fecha < fechaInicio) continue;
       if (periodo < primerPeriodo) continue;
-      agregarMovimiento(fecha);
+      agregarMovimiento(
+        fecha,
+        recurrente.tipo,
+        recurrente.nombre,
+        recurrente.monto,
+        recurrente.cuentaId
+      );
+    }
+  }
+
+  for (const credito of creditos) {
+    if (!cuentasIncluidas.has(credito.cuentaId)) continue;
+    const inicio = desdeIso(credito.fechaPrimerPago);
+    if (!inicio) continue;
+    const cuotasPagadas = cuotasPagadasCredito(
+      credito.fechaPrimerPago,
+      credito.numeroCuotas,
+      credito.ultimoPeriodo
+    );
+    for (let numeroCuota = cuotasPagadas + 1; numeroCuota <= credito.numeroCuotas; numeroCuota += 1) {
+      const fecha = fechaMensual(
+        inicio.getFullYear(),
+        inicio.getMonth() + numeroCuota - 1,
+        inicio.getDate()
+      );
+      agregarMovimiento(
+        fecha,
+        'gasto',
+        `${credito.nombre} · cuota ${numeroCuota}/${credito.numeroCuotas}`,
+        credito.valorCuota,
+        credito.cuentaId
+      );
     }
   }
 
@@ -222,6 +322,7 @@ export default function ProyeccionSaldo({
 }: Props) {
   const pulsoDatos = usePulsoDatos();
   const [recurrentes, setRecurrentes] = useState<Recurrente[]>([]);
+  const [creditos, setCreditos] = useState<CreditoConsumo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
@@ -233,25 +334,81 @@ export default function ProyeccionSaldo({
 
     async function cargarRecurrentes() {
       try {
-        const { data, error: loadError } = await supabase
-          .from('recurrentes')
-          .select(
-            'tipo, nombre, monto, frecuencia, dia_del_mes, cuenta_id, ultimo_periodo, fecha_inicio, cantidad_cuotas, credito_consumo_id'
-          )
-          .eq('user_id', userId)
-          .eq('activo', true);
-        if (loadError) throw loadError;
+        const [recurrentesResult, creditosResult] = await Promise.all([
+          supabase
+            .from('recurrentes')
+            .select(
+              'tipo, nombre, monto, frecuencia, dia_del_mes, cuenta_id, ultimo_periodo, fecha_inicio, cantidad_cuotas, credito_consumo_id'
+            )
+            .eq('user_id', userId)
+            .eq('activo', true),
+          supabase
+            .from('creditos_consumo')
+            .select('id, cuenta_id, valor_cuota, numero_cuotas, fecha_primer_pago')
+            .eq('user_id', userId),
+        ]);
+        if (recurrentesResult.error) throw recurrentesResult.error;
+        if (creditosResult.error) throw creditosResult.error;
         if (!isMounted) return;
         setRecurrentes(
-          (data ?? []).flatMap((row) => {
+          (recurrentesResult.data ?? []).flatMap((row) => {
             const recurrente = parsearRecurrente(row as Record<string, unknown>);
             return recurrente ? [recurrente] : [];
           })
         );
+        const creditosBase = (creditosResult.data ?? []).flatMap((row) => {
+          const credito = parsearCreditoConsumo(row as Record<string, unknown>);
+          return credito ? [credito] : [];
+        });
+        const creditIds = creditosBase.map((credito) => Number(credito.id));
+        const recurrentesCreditoResult =
+          creditIds.length > 0
+            ? await supabase
+                .from('recurrentes')
+                .select('credito_consumo_id, ultimo_periodo, nombre')
+                .eq('user_id', userId)
+                .in('credito_consumo_id', creditIds)
+            : { data: [], error: null };
+        if (recurrentesCreditoResult.error) {
+          throw recurrentesCreditoResult.error;
+        }
+        if (!isMounted) return;
+        const detallesCredito = new Map(
+          (recurrentesCreditoResult.data ?? []).flatMap((row) => {
+            const record = row as Record<string, unknown>;
+            const id = Number(record.credito_consumo_id);
+            if (!Number.isFinite(id) || id <= 0) return [];
+            return [[
+              String(id),
+              {
+                ultimoPeriodo:
+                  typeof record.ultimo_periodo === 'string'
+                    ? record.ultimo_periodo
+                    : null,
+                nombre:
+                  typeof record.nombre === 'string' && record.nombre.trim()
+                    ? record.nombre.trim()
+                    : 'Cuota crédito de consumo',
+              },
+            ] as const];
+          })
+        );
+        setCreditos(
+          creditosBase.map((credito) => {
+            const detalle = detallesCredito.get(credito.id);
+            return {
+              ...credito,
+              ultimoPeriodo: detalle?.ultimoPeriodo ?? null,
+              nombre: detalle?.nombre ?? 'Cuota crédito de consumo',
+            };
+          })
+        );
       } catch (loadError: unknown) {
         if (isMounted) {
+          setRecurrentes([]);
+          setCreditos([]);
           setError(
-            `No se pudieron cargar las recurrencias: ${
+            `No se pudieron cargar las recurrencias y cuotas de créditos: ${
               loadError instanceof Error ? loadError.message : 'Error desconocido'
             }`
           );
@@ -285,8 +442,8 @@ export default function ProyeccionSaldo({
     [cuentas]
   );
   const movimientos = useMemo(
-    () => crearMovimientos(recurrentes, cuentasIncluidas, hoy, fin),
-    [recurrentes, cuentasIncluidas, hoy, fin]
+    () => crearMovimientos(recurrentes, creditos, cuentasIncluidas, hoy, fin),
+    [recurrentes, creditos, cuentasIncluidas, hoy, fin]
   );
   const cuentasConSaldo = [...cuentasIncluidas.values()].filter(
     (cuenta) => cuenta.saldo !== null
@@ -324,13 +481,18 @@ export default function ProyeccionSaldo({
     .reduce((total, movimiento) => total + movimiento.monto, 0);
   const saldoMaximo = Math.max(1, ...puntos.map((punto) => Math.abs(punto.saldo)));
   const hoyIso = fechaIso(hoy);
+  const estiloSecundario = {
+    color: colorScheme === 'dark' ? '#9ca3af' : '#6b7280',
+  };
 
   return (
     <View style={styles.contenido}>
       {loading ? (
         <View style={styles.estado}>
           <ActivityIndicator color={colorScheme === 'dark' ? '#93c5fd' : '#2563eb'} />
-          <Text style={styles.textoSecundario}>Calculando próximas 4 semanas...</Text>
+          <Text style={[styles.textoSecundario, estiloSecundario]}>
+            Calculando próximas 4 semanas...
+          </Text>
         </View>
       ) : error ? (
         <View style={styles.estado}>
@@ -344,28 +506,28 @@ export default function ProyeccionSaldo({
           </TouchableOpacity>
         </View>
       ) : cuentasIncluidas.size === 0 ? (
-        <Text style={styles.textoSecundario}>
+        <Text style={[styles.textoSecundario, estiloSecundario]}>
           Agrega una cuenta de efectivo o débito para calcular la proyección.
         </Text>
       ) : cuentasConSaldo.length === 0 ? (
-        <Text style={styles.aviso}>
+        <Text style={[styles.aviso, estiloSecundario]}>
           Registra el saldo actual de al menos una cuenta de efectivo o débito para estimar la
           proyección.
         </Text>
       ) : (
         <>
-          <Text style={styles.textoSecundario}>
-            Estimación para los próximos 28 días, basada en saldos y recurrencias activas.
+          <Text style={[styles.textoSecundario, estiloSecundario]}>
+            Estimación para los próximos 28 días, basada en saldos, recurrencias y cuotas pendientes.
           </Text>
           <View style={styles.resumen}>
             <View style={styles.indicador}>
-              <Text style={styles.etiqueta}>
+              <Text style={[styles.etiqueta, estiloSecundario]}>
                 {cuentasSinSaldo > 0 ? 'Saldo conocido hoy' : 'Saldo actual'}
               </Text>
               <Text style={styles.valor}>{formatChileanPesos(saldoActual)}</Text>
             </View>
             <View style={styles.indicador}>
-              <Text style={styles.etiqueta}>
+              <Text style={[styles.etiqueta, estiloSecundario]}>
                 {cuentasSinSaldo > 0 ? 'Saldo conocido en 4 semanas' : 'En 4 semanas'}
               </Text>
               <Text style={[styles.valor, saldoFinal < 0 && styles.valorNegativo]}>
@@ -373,7 +535,7 @@ export default function ProyeccionSaldo({
               </Text>
             </View>
             <View style={styles.indicador}>
-              <Text style={styles.etiqueta}>Mínimo estimado</Text>
+              <Text style={[styles.etiqueta, estiloSecundario]}>Mínimo estimado</Text>
               <Text style={[styles.valor, saldoMinimo < 0 && styles.valorNegativo]}>
                 {formatChileanPesos(saldoMinimo)}
               </Text>
@@ -385,7 +547,9 @@ export default function ProyeccionSaldo({
             const ancho = Math.max(3, (Math.abs(punto.saldo) / saldoMaximo) * 100);
             return (
               <View key={punto.fecha} style={styles.filaProyeccion}>
-                <Text style={styles.etiquetaSemana}>{punto.etiqueta}</Text>
+                <Text style={[styles.etiquetaSemana, estiloSecundario]}>
+                  {punto.etiqueta}
+                </Text>
                 <View style={styles.fondoBarra}>
                   <View
                     style={[
@@ -415,7 +579,7 @@ export default function ProyeccionSaldo({
 
           <Text style={styles.subtitulo}>Próximos movimientos</Text>
           {movimientos.length === 0 ? (
-            <Text style={styles.textoSecundario}>
+            <Text style={[styles.textoSecundario, estiloSecundario]}>
               No hay recurrencias de efectivo o débito dentro de este período.
             </Text>
           ) : (
@@ -428,7 +592,7 @@ export default function ProyeccionSaldo({
                   <Text style={styles.nombreMovimiento} numberOfLines={1}>
                     {movimiento.nombre}
                   </Text>
-                  <Text style={styles.textoSecundario}>
+                  <Text style={[styles.textoSecundario, estiloSecundario]}>
                     {etiquetaFecha(movimiento.fecha, hoyIso, movimiento.vencido)} ·{' '}
                     {movimiento.cuentaTipo === 'debito' ? 'Débito' : 'Efectivo'}
                   </Text>
@@ -446,17 +610,17 @@ export default function ProyeccionSaldo({
             ))
           )}
           {movimientos.length > 8 ? (
-            <Text style={styles.textoSecundario}>
+            <Text style={[styles.textoSecundario, estiloSecundario]}>
               Y {movimientos.length - 8} movimientos recurrentes más en el período.
             </Text>
           ) : null}
           {cuentasSinSaldo > 0 ? (
-            <Text style={styles.aviso}>
+            <Text style={[styles.aviso, estiloSecundario]}>
               No se incluyeron {cuentasSinSaldo}{' '}
               {cuentasSinSaldo === 1 ? 'cuenta sin saldo registrado' : 'cuentas sin saldo registrado'}.
             </Text>
           ) : null}
-          <Text style={styles.aviso}>
+          <Text style={[styles.aviso, estiloSecundario]}>
             Solo considera recurrencias mensuales asociadas a efectivo o débito. Incluye
             créditos de consumo vinculados a esas cuentas; excluye ahorro y cuentas de crédito.
           </Text>
@@ -476,7 +640,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   textoSecundario: {
-    color: '#6b7280',
     fontSize: 13,
   },
   error: {
@@ -508,7 +671,6 @@ const styles = StyleSheet.create({
     padding: 10,
   },
   etiqueta: {
-    color: '#6b7280',
     fontSize: 12,
   },
   valor: {
@@ -530,7 +692,6 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   etiquetaSemana: {
-    color: '#6b7280',
     fontSize: 12,
     width: 58,
   },
@@ -589,7 +750,6 @@ const styles = StyleSheet.create({
     color: '#dc2626',
   },
   aviso: {
-    color: '#6b7280',
     fontSize: 12,
     lineHeight: 18,
   },

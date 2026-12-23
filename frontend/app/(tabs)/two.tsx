@@ -2057,16 +2057,6 @@ export default function TransactionsScreen() {
 
           {vista === 'resumen' ? (
             <>
-              {user?.id ? (
-                <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
-                  <Text style={styles.sectionTitle}>Proyección de saldo</Text>
-                  <ProyeccionSaldo
-                    userId={user.id}
-                    cuentas={cuentasGrafico}
-                    colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
-                  />
-                </View>
-              ) : null}
               {([
                 { modo: 'resultado', titulo: 'Estado de resultados' },
                 { modo: 'ingresos', titulo: 'Ingresos' },
@@ -2090,6 +2080,16 @@ export default function TransactionsScreen() {
                   onSeleccionar={verMovimientosDeGrupo}
                 />
               </View>
+              {user?.id ? (
+                <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+                  <Text style={styles.sectionTitle}>Proyección de saldo</Text>
+                  <ProyeccionSaldo
+                    userId={user.id}
+                    cuentas={cuentasGrafico}
+                    colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
+                  />
+                </View>
+              ) : null}
             </>
           ) : (
             <>

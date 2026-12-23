@@ -613,7 +613,7 @@ export default function IngresosGastosScreen() {
     setQItems((previo) => [
       ...previo,
       {
-        producto: '',
+        producto: previo.length === 0 ? qNombre.trim() : '',
         precio: '',
         categoriaId: qCategoriaId,
         subcategoriaId: null,
