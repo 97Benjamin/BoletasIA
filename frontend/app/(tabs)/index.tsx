@@ -190,13 +190,6 @@ function inputAmount(value: string) {
   return Number.isFinite(amount) && amount > 0 ? amount : null;
 }
 
-function inputNonNegativeAmount(value: string) {
-  const normalized = limpiarMontoParaEstado(value).trim();
-  if (!normalized) return 0;
-  const amount = Number(normalized);
-  return Number.isFinite(amount) && amount >= 0 ? amount : null;
-}
-
 function numeroDesdeDato(value: unknown) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) {
@@ -381,7 +374,6 @@ export default function AccountScreen() {
   const [metaAhorroEmoticon, setMetaAhorroEmoticon] = useState('');
   const [metaAhorroCuentaId, setMetaAhorroCuentaId] = useState('');
   const [metaAhorroObjetivo, setMetaAhorroObjetivo] = useState('');
-  const [metaAhorroMontoActual, setMetaAhorroMontoActual] = useState('0');
   const [metaAhorroSaving, setMetaAhorroSaving] = useState(false);
   const [metaAhorroFormError, setMetaAhorroFormError] = useState('');
   const authEventReceived = useRef(false);
@@ -625,8 +617,7 @@ export default function AccountScreen() {
         if (error) throw error;
         if (!isMounted) return;
 
-        setMetasAhorro(
-          (data ?? []).flatMap((row): MetaAhorroRow[] => {
+        const metasBase = (data ?? []).flatMap((row): MetaAhorroRow[] => {
             const id = numeroDesdeDato(row.id);
             const cuentaId = numeroDesdeDato(row.cuenta_id);
             const montoObjetivo = numeroDesdeDato(row.monto_objetivo);
@@ -650,7 +641,42 @@ export default function AccountScreen() {
                 montoAhorrado,
               },
             ];
-          })
+          });
+        const metaIds = metasBase.map((meta) => meta.id);
+        const aportesResult = metaIds.length
+          ? await supabase
+              .from('transacciones')
+              .select('meta_ahorro_id, tipo, total')
+              .in('meta_ahorro_id', metaIds)
+          : { data: [], error: null };
+        if (aportesResult.error) throw aportesResult.error;
+        if (!isMounted) return;
+
+        const aportesPorMeta = new Map<number, number>();
+        for (const aporte of aportesResult.data ?? []) {
+          const metaId = numeroDesdeDato(aporte.meta_ahorro_id);
+          const monto = numeroDesdeDato(aporte.total);
+          if (
+            metaId === null ||
+            monto === null ||
+            (aporte.tipo !== 'ingreso' && aporte.tipo !== 'gasto')
+          ) {
+            continue;
+          }
+          aportesPorMeta.set(
+            metaId,
+            (aportesPorMeta.get(metaId) ?? 0) +
+              (aporte.tipo === 'ingreso' ? monto : -monto)
+          );
+        }
+        setMetasAhorro(
+          metasBase.map((meta) => ({
+            ...meta,
+            montoAhorrado: Math.max(
+              0,
+              meta.montoAhorrado + (aportesPorMeta.get(meta.id) ?? 0)
+            ),
+          }))
         );
       } catch (error: unknown) {
         if (isMounted) {
@@ -1540,7 +1566,6 @@ export default function AccountScreen() {
     setMetaAhorroEmoticon('');
     setMetaAhorroCuentaId(primeraCuentaAhorro?.id ?? '');
     setMetaAhorroObjetivo('');
-    setMetaAhorroMontoActual('0');
     setMetaAhorroFormError('');
     setMetaAhorroModalAbierto(true);
   }
@@ -1551,9 +1576,6 @@ export default function AccountScreen() {
     setMetaAhorroEmoticon(meta.emoticon === '🎯' ? '' : meta.emoticon);
     setMetaAhorroCuentaId(meta.cuentaId);
     setMetaAhorroObjetivo(formatearMontoEnEntrada(String(meta.montoObjetivo)));
-    setMetaAhorroMontoActual(
-      formatearMontoEnEntrada(String(meta.montoAhorrado))
-    );
     setMetaAhorroFormError('');
     setMetaAhorroModalAbierto(true);
   }
@@ -1569,7 +1591,6 @@ export default function AccountScreen() {
     const montoObjetivo = inputAmount(
       limpiarMontoParaEstado(metaAhorroObjetivo)
     );
-    const montoAhorrado = inputNonNegativeAmount(metaAhorroMontoActual);
     if (!nombre) {
       setMetaAhorroFormError('Escribe un nombre para la meta.');
       return;
@@ -1582,11 +1603,6 @@ export default function AccountScreen() {
       setMetaAhorroFormError('Escribe un monto objetivo mayor que cero.');
       return;
     }
-    if (montoAhorrado === null) {
-      setMetaAhorroFormError('Escribe un monto ahorrado válido (puede ser 0).');
-      return;
-    }
-
     setMetaAhorroSaving(true);
     setMetaAhorroFormError('');
     setMetasAhorroError('');
@@ -1596,7 +1612,6 @@ export default function AccountScreen() {
         emoticon: iconoNormalizado(metaAhorroEmoticon) ?? '🎯',
         cuenta_id: cuentaId,
         monto_objetivo: montoObjetivo,
-        monto_ahorrado: montoAhorrado,
       };
       const { error } =
         metaAhorroEditandoId === null
@@ -3585,8 +3600,8 @@ export default function AccountScreen() {
         lightColor="#6b7280"
         darkColor="#9ca3af"
       >
-        Asocia cada meta a una cuenta de ahorro y actualiza manualmente cuánto
-        llevas ahorrado. Este progreso es independiente del saldo de la cuenta.
+        El progreso se calcula con transferencias asociadas a cada meta: los
+        depósitos suman y los retiros restan, sin modificar el saldo de la cuenta.
       </Text>
 
       {metasAhorroError ? (
@@ -5002,29 +5017,15 @@ export default function AccountScreen() {
                   keyboardType="numeric"
                 />
 
-                <Text style={styles.metaAhorroLabel}>
-                  Monto ahorrado hasta ahora
-                </Text>
-                <TextInput
-                  accessibilityLabel="Monto ahorrado actualmente"
-                  style={inputStyle}
-                  value={metaAhorroMontoActual}
-                  onChangeText={(texto) =>
-                    setMetaAhorroMontoActual(formatearMontoEnEntrada(texto))
-                  }
-                  placeholder="0"
-                  placeholderTextColor={
-                    colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
-                  }
-                  keyboardType="numeric"
-                />
                 <Text
                   style={styles.metaAhorroAyuda}
                   lightColor="#6b7280"
                   darkColor="#9ca3af"
                 >
-                  El avance se registra aquí manualmente; no modifica el saldo
-                  ni crea movimientos en la cuenta.
+                  Al transferir dinero desde o hacia esta cuenta, puedes
+                  asociar el movimiento a esta meta. Los depósitos suman y los
+                  retiros restan automáticamente; los movimientos sin meta no
+                  cambian su progreso.
                 </Text>
 
                 {metaAhorroFormError ? (

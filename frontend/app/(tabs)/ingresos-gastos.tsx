@@ -47,6 +47,12 @@ function sumaItems(items: { precio: string }[]) {
 type CategoriaOpt = { id: number; nombre: string };
 type SubcatOpt = { id: number; nombre: string; categoryId: number };
 type EtiquetaOpt = { id: number; nombre: string; icono?: string | null };
+type MetaAhorroOpt = {
+  id: number;
+  cuentaId: number;
+  nombre: string;
+  emoticon: string;
+};
 
 // Artículo de un gasto manual: mismo modelo que los artículos de una boleta
 // escaneada (transaccion_items).
@@ -233,6 +239,8 @@ export default function IngresosGastosScreen() {
   const [categoriaOptions, setCategoriaOptions] = useState<CategoriaOpt[]>([]);
   const [subcategoriaOptions, setSubcategoriaOptions] = useState<SubcatOpt[]>([]);
   const [etiquetaOptions, setEtiquetaOptions] = useState<EtiquetaOpt[]>([]);
+  const [metasAhorroOptions, setMetasAhorroOptions] = useState<MetaAhorroOpt[]>([]);
+  const [metasAhorroOptionsError, setMetasAhorroOptionsError] = useState('');
 
   const [recurrentes, setRecurrentes] = useState<Recurrente[]>([]);
   const [recurrentesLoading, setRecurrentesLoading] = useState(false);
@@ -249,6 +257,8 @@ export default function IngresosGastosScreen() {
   const [qFecha, setQFecha] = useState(formatFecha(new Date()));
   const [qCuentaId, setCuentaId] = useState<number | null>(null);
   const [qCuentaDestinoId, setCuentaDestinoId] = useState<number | null>(null);
+  const [qMetaOrigenAhorroId, setQMetaOrigenAhorroId] = useState<number | null>(null);
+  const [qMetaDestinoAhorroId, setQMetaDestinoAhorroId] = useState<number | null>(null);
   const [qCategoriaId, setQCategoriaId] = useState<number | null>(null);
   const [qTagIds, setQTagIds] = useState<number[]>([]);
   const [qItems, setQItems] = useState<QuickItem[]>([]);
@@ -441,6 +451,66 @@ export default function IngresosGastosScreen() {
     }
 
     void loadCatalog();
+    return () => {
+      isMounted = false;
+    };
+  }, [user?.id, pulsoDatos]);
+
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) {
+      setMetasAhorroOptions([]);
+      setMetasAhorroOptionsError('');
+      return;
+    }
+
+    let isMounted = true;
+    setMetasAhorroOptionsError('');
+
+    async function loadMetasAhorro() {
+      const { data, error: loadError } = await supabase
+        .from('metas_ahorro')
+        .select('id, cuenta_id, nombre, emoticon')
+        .eq('user_id', userId)
+        .order('creado_en', { ascending: false });
+      if (!isMounted) return;
+      if (loadError) {
+        setMetasAhorroOptions([]);
+        setMetasAhorroOptionsError(
+          `No se pudieron cargar las metas de ahorro: ${loadError.message}`
+        );
+        return;
+      }
+
+      setMetasAhorroOptions(
+        (data ?? []).flatMap((row): MetaAhorroOpt[] => {
+          const id = readNumber(row.id);
+          const cuentaId = readNumber(row.cuenta_id);
+          if (id === null || cuentaId === null || typeof row.nombre !== 'string') {
+            return [];
+          }
+          return [
+            {
+              id,
+              cuentaId,
+              nombre: row.nombre,
+              emoticon: iconoNormalizado(row.emoticon) ?? '🎯',
+            },
+          ];
+        })
+      );
+    }
+
+    void loadMetasAhorro().catch((loadError: unknown) => {
+      if (isMounted) {
+        setMetasAhorroOptionsError(
+          `No se pudieron cargar las metas de ahorro: ${
+            loadError instanceof Error ? loadError.message : 'Error desconocido'
+          }`
+        );
+      }
+    });
+
     return () => {
       isMounted = false;
     };
@@ -1006,6 +1076,15 @@ export default function IngresosGastosScreen() {
     }
     const cuentaDestino = cuentaOptions.find((c) => c.id === qCuentaDestinoId);
     const esDestinoAhorro = cuentaDestino?.tipo === 'ahorro';
+    const metaAhorroOrigenSeleccionada = metasAhorroOptions.find(
+      (meta) =>
+        meta.id === qMetaOrigenAhorroId && meta.cuentaId === qCuentaId
+    );
+    const metaAhorroDestinoSeleccionada = metasAhorroOptions.find(
+      (meta) =>
+        meta.id === qMetaDestinoAhorroId &&
+        meta.cuentaId === qCuentaDestinoId
+    );
     if (!esTransferencia && esAhorro) {
       setError('Las cuentas de ahorro solo permiten transferencias.');
       return;
@@ -1021,6 +1100,18 @@ export default function IngresosGastosScreen() {
       }
       if (qCuentaId === qCuentaDestinoId) {
         setError('La cuenta de origen y la de destino deben ser distintas.');
+        return;
+      }
+      if (qMetaOrigenAhorroId !== null && !metaAhorroOrigenSeleccionada) {
+        setError(
+          'La meta elegida no corresponde a la cuenta de ahorro de origen.'
+        );
+        return;
+      }
+      if (qMetaDestinoAhorroId !== null && !metaAhorroDestinoSeleccionada) {
+        setError(
+          'La meta elegida no corresponde a la cuenta de ahorro de destino.'
+        );
         return;
       }
     }
@@ -1056,7 +1147,7 @@ export default function IngresosGastosScreen() {
         // Par simétrico gasto(sale)+ingreso(llega): el trigger trg_transacciones_saldo
         // mueve ambos saldos y el Resumen netea a cero (no es gasto ni ganancia real).
         const comercioId = await resolverComercio(etiquetaTransferencia);
-        const { error: salidaError } = await supabase
+        const { data: salidaData, error: salidaError } = await supabase
           .from('transacciones')
           .insert({
             user_id: user.id,
@@ -1067,9 +1158,15 @@ export default function IngresosGastosScreen() {
             tipo: 'gasto',
             fecha: qFecha,
             total: String(monto),
+            meta_ahorro_id: esAhorro ? qMetaOrigenAhorroId : null,
           })
-          .select('id');
+          .select('id')
+          .single();
         if (salidaError) throw salidaError;
+        const salidaId = readNumber(salidaData.id);
+        if (salidaId === null) {
+          throw new Error('La base de datos no devolvió el movimiento de salida.');
+        }
         const { error: llegadaError } = await supabase
           .from('transacciones')
           .insert({
@@ -1081,21 +1178,50 @@ export default function IngresosGastosScreen() {
             tipo: 'ingreso',
             fecha: qFecha,
             total: String(monto),
+            meta_ahorro_id: esDestinoAhorro
+              ? qMetaDestinoAhorroId
+              : null,
           })
-          .select('id');
-        if (llegadaError) throw llegadaError;
+          .select('id')
+          .single();
+        if (llegadaError) {
+          const { error: rollbackError } = await supabase
+            .from('transacciones')
+            .delete()
+            .eq('id', salidaId)
+            .eq('user_id', user.id);
+          if (rollbackError) {
+            throw new Error(
+              `No se pudo registrar la llegada (${llegadaError.message}) ni revertir la salida (${rollbackError.message}).`
+            );
+          }
+          throw llegadaError;
+        }
+        const detalleMetas = [
+          metaAhorroOrigenSeleccionada
+            ? `retiro de ${metaAhorroOrigenSeleccionada.emoticon} ${metaAhorroOrigenSeleccionada.nombre}`
+            : '',
+          metaAhorroDestinoSeleccionada
+            ? `aporte a ${metaAhorroDestinoSeleccionada.emoticon} ${metaAhorroDestinoSeleccionada.nombre}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' y ');
+        const detalleMeta = detalleMetas
+          ? ` Asociado como ${detalleMetas}.`
+          : '';
         setMessage(
           esPagoTarjeta
             ? `Pago de ${formatChileanPesos(
                 monto
-                )} a la tarjeta ${destinoEtiqueta} registrado. Recuperaste ese cupo.`
+              )} a la tarjeta ${destinoEtiqueta} registrado. Recuperaste ese cupo.${detalleMeta}`
             : esAvanceTarjeta
               ? `Avance de ${formatChileanPesos(
                   monto
-                  )} desde la tarjeta ${origenEtiqueta} registrado.`
+                )} desde la tarjeta ${origenEtiqueta} registrado.${detalleMeta}`
               : `Transferencia de ${formatChileanPesos(
                   monto
-                  )} desde ${origenEtiqueta} hacia ${destinoEtiqueta} registrada.`
+                )} desde ${origenEtiqueta} hacia ${destinoEtiqueta} registrada.${detalleMeta}`
         );
       } else {
         const comercioId = await resolverComercio(qNombre);
@@ -1177,6 +1303,8 @@ export default function IngresosGastosScreen() {
       setQMonto('');
       setQFecha(formatFecha(new Date()));
       setQItems([]);
+      setQMetaOrigenAhorroId(null);
+      setQMetaDestinoAhorroId(null);
       // Gasto/ingreso/transferencia nueva: Movimientos y Presupuestos
       // deben recalcularse sin recargar la página.
       notificarCambio();
@@ -1253,6 +1381,100 @@ export default function IngresosGastosScreen() {
       : !esCategoriaIngreso(categoria.nombre)
   );
 
+  function selectorMetaAhorro(
+    titulo: string,
+    cuentaId: number | null,
+    metaSeleccionadaId: number | null,
+    seleccionarMeta: (metaId: number | null) => void
+  ) {
+    if (
+      !cuentaOptions.some(
+        (cuenta) => cuenta.id === cuentaId && cuenta.tipo === 'ahorro'
+      )
+    ) {
+      return null;
+    }
+
+    const metasDeCuenta = metasAhorroOptions.filter(
+      (meta) => meta.cuentaId === cuentaId
+    );
+
+    return (
+      <View lightColor="transparent" darkColor="transparent">
+        <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
+          {titulo}
+        </Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipRow}
+          style={styles.chipScroll}
+        >
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityState={{ selected: metaSeleccionadaId === null }}
+            onPress={() => seleccionarMeta(null)}
+            style={[
+              chipInactivo,
+              metaSeleccionadaId === null && styles.chipActivo,
+            ]}
+          >
+            <Text
+              style={[
+                chipTextoInactivo,
+                metaSeleccionadaId === null ? styles.chipTextActivo : null,
+              ]}
+            >
+              Sin meta
+            </Text>
+          </TouchableOpacity>
+          {metasDeCuenta.map((meta) => (
+            <TouchableOpacity
+              key={meta.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected: metaSeleccionadaId === meta.id }}
+              onPress={() => seleccionarMeta(meta.id)}
+              style={[
+                chipInactivo,
+                metaSeleccionadaId === meta.id && styles.chipActivo,
+              ]}
+            >
+              <Text
+                style={[
+                  chipTextoInactivo,
+                  metaSeleccionadaId === meta.id
+                    ? styles.chipTextActivo
+                    : null,
+                ]}
+              >
+                {meta.emoticon} {meta.nombre}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+        {metasAhorroOptionsError ? (
+          <Text
+            style={styles.error}
+            lightColor="#b91c1c"
+            darkColor="#fca5a5"
+          >
+            {metasAhorroOptionsError}
+          </Text>
+        ) : null}
+        {!metasAhorroOptionsError && metasDeCuenta.length === 0 ? (
+          <Text
+            style={styles.itemAyuda}
+            lightColor="#6b7280"
+            darkColor="#9ca3af"
+          >
+            No hay metas asociadas a esta cuenta. Puedes transferir sin asociar
+            una meta.
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.heading}>Ingresos y gastos</Text>
@@ -1328,6 +1550,10 @@ export default function IngresosGastosScreen() {
               accessibilityRole="button"
               onPress={() => {
                 if (qTipo !== tipoOpcion) setQCategoriaId(null);
+                if (tipoOpcion !== 'transferencia') {
+                  setQMetaOrigenAhorroId(null);
+                  setQMetaDestinoAhorroId(null);
+                }
                 setQTipo(tipoOpcion);
                 if (tipoOpcion === 'transferencia') {
                   // Preselección cómoda: una cuenta distinta a la de origen
@@ -1408,7 +1634,12 @@ export default function IngresosGastosScreen() {
                 <TouchableOpacity
                   key={cuenta.id}
                   accessibilityRole="button"
-                  onPress={() => setCuentaId(cuenta.id)}
+                  onPress={() => {
+                    if (qCuentaId !== cuenta.id) {
+                      setQMetaOrigenAhorroId(null);
+                    }
+                    setCuentaId(cuenta.id);
+                  }}
                   style={[chipInactivo, qCuentaId === cuenta.id && styles.chipActivo]}
                 >
                   <Text
@@ -1422,6 +1653,12 @@ export default function IngresosGastosScreen() {
                 </TouchableOpacity>
               ))}
             </ScrollView>
+            {selectorMetaAhorro(
+              'Asociar retiro a una meta (opcional)',
+              qCuentaId,
+              qMetaOrigenAhorroId,
+              setQMetaOrigenAhorroId
+            )}
             <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
               Cuenta destino (llega el dinero)
             </Text>
@@ -1435,7 +1672,12 @@ export default function IngresosGastosScreen() {
                 <TouchableOpacity
                   key={cuenta.id}
                   accessibilityRole="button"
-                  onPress={() => setCuentaDestinoId(cuenta.id)}
+                  onPress={() => {
+                    if (qCuentaDestinoId !== cuenta.id) {
+                      setQMetaDestinoAhorroId(null);
+                    }
+                    setCuentaDestinoId(cuenta.id);
+                  }}
                   style={[
                     chipInactivo,
                     qCuentaDestinoId === cuenta.id && styles.chipActivo,
@@ -1452,6 +1694,12 @@ export default function IngresosGastosScreen() {
                 </TouchableOpacity>
               ))}
             </ScrollView>
+            {selectorMetaAhorro(
+              'Asociar aporte a una meta (opcional)',
+              qCuentaDestinoId,
+              qMetaDestinoAhorroId,
+              setQMetaDestinoAhorroId
+            )}
           </>
         ) : (
           <>
