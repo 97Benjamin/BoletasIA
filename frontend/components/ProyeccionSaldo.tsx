@@ -6,10 +6,12 @@ import {
   View,
 } from 'react-native';
 import type { CuentaGrafico } from '@/components/GraficoEstadoResultado';
+import type { MovimientoDesglose } from '@/components/GraficoGastosPorGrupo';
 import { Text } from '@/components/Themed';
 import { supabase } from '@/src/services/supabase';
 import { usePulsoDatos } from '@/src/utils/cambios';
 import { formatChileanPesos } from '@/src/utils/currency';
+import { calcularPromediosGastos } from '@/src/utils/promedios-gastos';
 import {
   fechaPagoDespuesDelCorte,
   periodoFacturacionDeMes,
@@ -57,6 +59,7 @@ type PagoTarjetaProyectado = {
 type Props = {
   userId: string;
   cuentas: CuentaGrafico[];
+  movimientosHistoricos: MovimientoDesglose[];
   colorScheme: 'light' | 'dark';
 };
 
@@ -376,6 +379,7 @@ function etiquetaFecha(fecha: string, hoy: string, vencido: boolean) {
 export default function ProyeccionSaldo({
   userId,
   cuentas,
+  movimientosHistoricos,
   colorScheme,
 }: Props) {
   const pulsoDatos = usePulsoDatos();
@@ -385,6 +389,7 @@ export default function ProyeccionSaldo({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  const [descontarPromedios, setDescontarPromedios] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -572,6 +577,37 @@ export default function ProyeccionSaldo({
     return new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
   }, [pulsoDatos, reloadKey]);
   const fin = useMemo(() => sumarDias(hoy, DIAS_PROYECCION), [hoy]);
+  const promediosSemanales = useMemo(
+    () =>
+      calcularPromediosGastos(
+        movimientosHistoricos,
+        'categoria',
+        'semanal'
+      ),
+    [movimientosHistoricos]
+  );
+  const gastosPromedioSemanal = useMemo(() => {
+    if (!descontarPromedios) return [];
+    const categorias = ['alimentos', 'transporte'];
+    const promedios = categorias.flatMap((categoriaNombre) => {
+      const grupo = promediosSemanales.find(
+        (item) => item.nombre.trim().toLocaleLowerCase('es-CL') === categoriaNombre
+      );
+      return grupo && grupo.promedio > 0
+        ? [{ nombre: grupo.nombre, monto: grupo.promedio }]
+        : [];
+    });
+    return Array.from({ length: 4 }, (_, semana) =>
+      promedios.map((grupo) => ({
+        fecha: fechaIso(sumarDias(hoy, (semana + 1) * 7)),
+        tipo: 'gasto' as const,
+        nombre: `${grupo.nombre} · promedio semanal`,
+        monto: grupo.monto,
+        cuentaTipo: 'promedio',
+        vencido: false,
+      }))
+    ).flat();
+  }, [descontarPromedios, promediosSemanales, hoy]);
 
   const cuentasIncluidas = useMemo(
     () =>
@@ -586,9 +622,13 @@ export default function ProyeccionSaldo({
   );
   const movimientos = useMemo(
     () =>
-      [...crearMovimientos(recurrentes, creditos, cuentasIncluidas, hoy, fin), ...pagosTarjeta]
+      [
+        ...crearMovimientos(recurrentes, creditos, cuentasIncluidas, hoy, fin),
+        ...pagosTarjeta,
+        ...gastosPromedioSemanal,
+      ]
         .sort((a, b) => a.fecha.localeCompare(b.fecha)),
-    [recurrentes, creditos, cuentasIncluidas, hoy, fin, pagosTarjeta]
+    [recurrentes, creditos, cuentasIncluidas, hoy, fin, pagosTarjeta, gastosPromedioSemanal]
   );
   const cuentasConSaldo = [...cuentasIncluidas.values()].filter(
     (cuenta) => cuenta.saldo !== null
@@ -664,6 +704,53 @@ export default function ProyeccionSaldo({
           <Text style={[styles.textoSecundario, estiloSecundario]}>
             Estimación para los próximos 28 días, basada en saldos, recurrencias y pagos de tarjetas.
           </Text>
+          <TouchableOpacity
+            accessibilityRole="switch"
+            accessibilityState={{ checked: descontarPromedios }}
+            onPress={() => setDescontarPromedios((activo) => !activo)}
+            style={[
+              styles.opcionPromedios,
+              {
+                backgroundColor: colorScheme === 'dark' ? '#111827' : '#f9fafb',
+                borderColor: colorScheme === 'dark' ? '#374151' : '#e5e7eb',
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.checkbox,
+                {
+                  backgroundColor: descontarPromedios ? '#4f46e5' : 'transparent',
+                  borderColor: descontarPromedios ? '#4f46e5' : estiloSecundario.color,
+                },
+              ]}
+            >
+              {descontarPromedios ? (
+                <Text style={styles.checkboxMarca}>✓</Text>
+              ) : null}
+            </View>
+            <View style={styles.detalleOpcion}>
+              <Text style={styles.nombreOpcion}>
+                Descontar promedios semanales
+              </Text>
+              <Text style={[styles.textoSecundario, estiloSecundario]}>
+                Alimentos {formatChileanPesos(
+                  promediosSemanales.find(
+                    (grupo) =>
+                      grupo.nombre.trim().toLocaleLowerCase('es-CL') === 'alimentos'
+                  )?.promedio ?? 0
+                )}{' '}
+                · Transporte{' '}
+                {formatChileanPesos(
+                  promediosSemanales.find(
+                    (grupo) =>
+                      grupo.nombre.trim().toLocaleLowerCase('es-CL') === 'transporte'
+                  )?.promedio ?? 0
+                )}{' '}
+                por semana
+              </Text>
+            </View>
+          </TouchableOpacity>
           <View style={styles.resumen}>
             <View style={styles.indicador}>
               <Text style={[styles.etiqueta, estiloSecundario]}>
@@ -741,6 +828,8 @@ export default function ProyeccionSaldo({
                     {etiquetaFecha(movimiento.fecha, hoyIso, movimiento.vencido)} ·{' '}
                     {movimiento.cuentaTipo === 'credito'
                       ? 'Pago de tarjeta'
+                      : movimiento.cuentaTipo === 'promedio'
+                        ? 'Promedio semanal'
                       : movimiento.cuentaTipo === 'debito'
                         ? 'Débito'
                         : 'Efectivo'}
@@ -772,7 +861,8 @@ export default function ProyeccionSaldo({
           <Text style={[styles.aviso, estiloSecundario]}>
             El saldo inicial solo suma efectivo y débito. La proyección incluye recurrencias
             mensuales, cuotas de créditos de consumo y pagos de facturación de tarjetas que vencen
-            dentro del período; excluye ahorro.
+            dentro del período; excluye ahorro. Los promedios semanales de alimentos y transporte
+            son opcionales.
           </Text>
           <Text style={[styles.aviso, estiloSecundario]}>
             Para proyectar un pago de tarjeta, configura sus días de corte y de pago. El vencimiento
@@ -816,6 +906,36 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
+  },
+  opcionPromedios: {
+    alignItems: 'center',
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: 10,
+    padding: 10,
+  },
+  checkbox: {
+    alignItems: 'center',
+    borderRadius: 4,
+    borderWidth: 1.5,
+    height: 20,
+    justifyContent: 'center',
+    width: 20,
+  },
+  checkboxMarca: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '700',
+    lineHeight: 17,
+  },
+  detalleOpcion: {
+    flex: 1,
+    gap: 3,
+  },
+  nombreOpcion: {
+    fontSize: 14,
+    fontWeight: '600',
   },
   indicador: {
     backgroundColor: 'rgba(107, 114, 128, 0.1)',

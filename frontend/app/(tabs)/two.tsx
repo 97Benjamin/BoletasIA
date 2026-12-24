@@ -2046,6 +2046,7 @@ export default function TransactionsScreen() {
                 <ProyeccionSaldo
                   userId={user.id}
                   cuentas={cuentasGrafico}
+                  movimientosHistoricos={movimientosDesglose}
                   colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
                 />
               </View>
@@ -2107,6 +2108,7 @@ export default function TransactionsScreen() {
                   <ProyeccionSaldo
                     userId={user.id}
                     cuentas={cuentasGrafico}
+                    movimientosHistoricos={movimientosDesglose}
                     colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
                   />
                 </View>
