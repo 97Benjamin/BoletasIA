@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Modal, Platform, ScrollView, TextInput, TouchableOpacity, type TextStyle, type ViewStyle } from 'react-native';
 import SelectorFecha from '@/components/SelectorFecha';
+import RegistroRapidoIngresosGastos from '@/components/RegistroRapidoIngresosGastos';
 import type { User } from '@supabase/supabase-js';
 import { Redirect } from 'expo-router';
 
@@ -15,211 +16,33 @@ import { formatChileanPesos } from '@/src/utils/currency';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
 import { esCategoriaIngreso } from '@/src/utils/categorias';
-
-type CuentaOpt = {
-  id: number;
-  nombre: string;
-  tipo: string | null;
-  banco: string | null;
-  // saldo_actual (en tarjetas de crédito: cupo disponible)
-  saldo: number | null;
-};
-function chipTexto(c: CuentaOpt) {
-  const tipoLbl = c.tipo === 'debito' ? 'Débito' : c.tipo === 'credito' ? 'Crédito' : c.tipo === 'ahorro' ? 'Ahorro' : c.tipo === 'efectivo' ? 'Efectivo' : c.tipo || 'Cuenta';
-  return (c.banco ? tipoLbl + ' · ' + c.banco : tipoLbl);
-}
-
-function sumaItems(items: { precio: string }[]) {
-  return items.reduce(
-    (total, item) => total + (inputAmount(limpiarMontoParaEstado(item.precio)) ?? 0),
-    0
-  );
-}
-
-type CategoriaOpt = { id: number; nombre: string };
-type SubcatOpt = { id: number; nombre: string; categoryId: number };
-type EtiquetaOpt = { id: number; nombre: string; icono?: string | null };
-type MetaAhorroOpt = {
-  id: number;
-  cuentaId: number;
-  nombre: string;
-  emoticon: string;
-};
-
-// Artículo de un gasto manual: mismo modelo que los artículos de una boleta
-// escaneada (transaccion_items).
-type QuickItem = {
-  producto: string;
-  precio: string;
-  categoriaId: number | null;
-  subcategoriaId: number | null;
-  etiquetaIds: number[];
-  nuevaEtiqueta: string;
-};
-
-type Recurrente = {
-  id: number;
-  tipo: 'gasto' | 'ingreso';
-  nombre: string;
-  monto: number;
-  diaDelMes: number | null;
-  cuentaId: number | null;
-  categoriaId: number | null;
-  subcategoriaId: number | null;
-  etiquetaIds: number[];
-  activo: boolean;
-  ultimoPeriodo: string | null;
-  fechaInicio: string | null;
-  cantidadCuotas: number | null;
-  creditoConsumoId: number | null;
-};
-
-type PendienteInfo = {
-  rec: Recurrente;
-  periodo: string;
-  fechaBase: string;
-  diaVencimiento: number;
-  cuotaNumero: number | null;
-};
+import {
+  chipTexto,
+  cuotasResueltas,
+  formatFecha,
+  inputAmount,
+  inputAmountText,
+  pad2,
+  pendienteDe,
+  readNumber,
+  readText,
+  recurrenteFinalizado,
+  sumaItems,
+  titleCase,
+  type CuentaOpt,
+  type CategoriaOpt,
+  type EtiquetaOpt,
+  type MetaAhorroOpt,
+  type PendienteInfo,
+  type QuickItem,
+  type Recurrente,
+  type SubcatOpt,
+} from '@/src/utils/ingresos-gastos';
 
 const MESES = [
   'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
   'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
 ];
-
-function pad2(value: number) {
-  return String(value).padStart(2, '0');
-}
-
-function formatFecha(date: Date) {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-}
-
-function parseFecha(value: string) {
-  const [y, m, d] = value.split('-').map(Number);
-  if (!y || !m || !d) return new Date();
-  return new Date(y, m - 1, d);
-}
-
-function inputAmount(value: string) {
-  const normalized = value.trim().replace(/\s/g, '');
-  if (!normalized) return null;
-  let decimalValue = normalized;
-  if (normalized.includes(',')) {
-    // coma = decimales; los puntos eran separadores de miles
-    decimalValue = normalized.replace(/\./g, '').replace(',', '.');
-  } else if (/^\d{1,3}(\.\d{3})+$/.test(normalized)) {
-    // puntos como separador de miles (ej: 12.990 -> 12990)
-    decimalValue = normalized.replace(/\./g, '');
-  }
-  const amount = Number(decimalValue);
-  return Number.isFinite(amount) && amount > 0 ? amount : null;
-}
-
-function titleCase(value: string) {
-  return value
-    .trim()
-    .replace(/\s+/g, ' ')
-    .split(' ')
-    .map((word) =>
-      word ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase() : ''
-    )
-    .join(' ');
-}
-
-function inputAmountText(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim()) {
-    const normalized = value.trim().replace(/\s/g, '').replace(',', '.');
-    const amount = Number(normalized);
-    return Number.isFinite(amount) ? amount : null;
-  }
-  return null;
-}
-
-function readText(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function readNumber(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && Number.isFinite(Number(value))) {
-    return Number(value);
-  }
-  return null;
-}
-
-function mesesEntre(periodoInicio: string, periodoFin: string) {
-  const [anioInicio, mesInicio] = periodoInicio.slice(0, 7).split('-').map(Number);
-  const [anioFin, mesFin] = periodoFin.slice(0, 7).split('-').map(Number);
-  if (!anioInicio || !mesInicio || !anioFin || !mesFin) return null;
-  return (anioFin - anioInicio) * 12 + mesFin - mesInicio;
-}
-
-function fechaCuota(rec: Recurrente, numero: number) {
-  if (!rec.fechaInicio) return null;
-  const [anioInicio, mesInicio, diaInicio] = rec.fechaInicio.split('-').map(Number);
-  if (!anioInicio || !mesInicio || !diaInicio) return null;
-  const mes = new Date(anioInicio, mesInicio - 1 + numero - 1, 1);
-  const ultimoDia = new Date(mes.getFullYear(), mes.getMonth() + 1, 0).getDate();
-  return formatFecha(
-    new Date(mes.getFullYear(), mes.getMonth(), Math.min(diaInicio, ultimoDia))
-  );
-}
-
-function cuotasResueltas(rec: Recurrente) {
-  if (rec.fechaInicio === null || rec.cantidadCuotas === null || rec.ultimoPeriodo === null) {
-    return 0;
-  }
-  const meses = mesesEntre(rec.fechaInicio, rec.ultimoPeriodo);
-  if (meses === null || meses < 0) return 0;
-  return Math.min(meses + 1, rec.cantidadCuotas);
-}
-
-function recurrenteFinalizado(rec: Recurrente) {
-  return (
-    rec.cantidadCuotas !== null &&
-    cuotasResueltas(rec) >= rec.cantidadCuotas
-  );
-}
-
-// Calcula el periodo (mes) pendiente de confirmar para un recurrente.
-function pendienteDe(
-  rec: Recurrente,
-  hoy: Date
-): PendienteInfo | null {
-  if (!rec.activo) return null;
-  const hoyIso = formatFecha(hoy);
-  if (rec.fechaInicio !== null && rec.cantidadCuotas !== null) {
-    const numero = cuotasResueltas(rec) + 1;
-    if (numero > rec.cantidadCuotas) return null;
-    const fechaBase = fechaCuota(rec, numero);
-    if (fechaBase === null || hoyIso < fechaBase) return null;
-    return {
-      rec,
-      periodo: `${fechaBase.slice(0, 7)}-01`,
-      fechaBase,
-      diaVencimiento: Number(fechaBase.slice(8, 10)),
-      cuotaNumero: numero,
-    };
-  }
-
-  const y = hoy.getFullYear();
-  const m = hoy.getMonth();
-  const ultimoDia = new Date(y, m + 1, 0).getDate();
-  const diaVencimiento = rec.diaDelMes ?? 1;
-  const dia = Math.min(diaVencimiento, ultimoDia);
-  if (hoy.getDate() < dia) return null;
-  const periodo = `${y}-${pad2(m + 1)}-01`;
-  if (rec.ultimoPeriodo && rec.ultimoPeriodo >= periodo) return null;
-  return {
-    rec,
-    periodo,
-    fechaBase: `${y}-${pad2(m + 1)}-${pad2(dia)}`,
-    diaVencimiento,
-    cuotaNumero: null,
-  };
-}
 
 export default function IngresosGastosScreen() {
   const [user, setUser] = useState<User | null>(null);
@@ -1529,603 +1352,49 @@ export default function IngresosGastosScreen() {
         </>
       ) : null}
 
-      <Text style={styles.sectionTitle}>Registro rápido</Text>
-      <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
-        <View
-          style={styles.chipRow}
-          lightColor="transparent"
-          darkColor="transparent"
-        >
-          {(['gasto', 'ingreso', 'transferencia'] as const).map((tipoOpcion) => (
-            <TouchableOpacity
-              key={tipoOpcion}
-              accessibilityRole="button"
-              onPress={() => {
-                if (qTipo !== tipoOpcion) setQCategoriaId(null);
-                if (tipoOpcion !== 'transferencia') {
-                  setQMetaOrigenAhorroId(null);
-                  setQMetaDestinoAhorroId(null);
-                }
-                setQTipo(tipoOpcion);
-                if (tipoOpcion === 'transferencia') {
-                  // Preselección cómoda: una cuenta distinta a la de origen
-                  setCuentaDestinoId(
-                    (previa) =>
-                      previa ??
-                      cuentaOptions.find((cuenta) => cuenta.id !== qCuentaId)?.id ??
-                      null
-                  );
-                }
-              }}
-              style={[chipInactivo, qTipo === tipoOpcion && styles.chipActivo]}
-            >
-              <Text
-                style={[
-                  chipTextoInactivo,
-                  qTipo === tipoOpcion ? styles.chipTextActivo : null,
-                ]}
-              >
-                {tipoOpcion === 'gasto'
-                  ? '⬇️ Gasto'
-                  : tipoOpcion === 'ingreso'
-                    ? '⬆️ Ingreso'
-                    : '🔁 Transferencia'}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        {qTipo !== 'transferencia' ? (
-          <TextInput
-            style={inputStyle}
-            value={qNombre}
-            onChangeText={setQNombre}
-            placeholder="Descripción (ej: Farmacia, Sueldo freelance)"
-            placeholderTextColor={colorScheme === 'dark' ? '#9ca3af' : '#6b7280'}
-            autoCapitalize="sentences"
-          />
-        ) : null}
-        {qTipo !== 'gasto' ? (
-          <TextInput
-            style={inputStyle}
-            value={qMonto}
-            onChangeText={(texto) => {
-              const formateado = formatearMontoEnEntrada(texto);
-              setQMonto(formateado);
-            }}
-            placeholder="Monto (ej: 12.990)"
-            placeholderTextColor={colorScheme === 'dark' ? '#9ca3af' : '#6b7280'}
-            keyboardType={Platform.OS === 'web' ? 'default' : 'numeric'}
-          />
-        ) : null}
-
-        <SelectorFecha
-          valor={qFecha}
-          alCambiar={setQFecha}
-          contenedorEstilo={inputBoxStyle}
-          textoEstilo={[
-            styles.fechaText,
-            { color: colorScheme === 'dark' ? '#f9fafb' : '#111827' },
-          ]}
-          accesibilidadLabel="Fecha del registro rápido"
-          bloquearFuturo
-        />
-
-        {qTipo === 'transferencia' ? (
-          <>
-            <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-              Cuenta origen (sale el dinero)
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
-              style={styles.chipScroll}
-            >
-              {cuentaOptions.filter((cuenta) => (qTipo as string) === 'transferencia' || cuenta.tipo !== 'ahorro').map((cuenta) => (
-                <TouchableOpacity
-                  key={cuenta.id}
-                  accessibilityRole="button"
-                  onPress={() => {
-                    if (qCuentaId !== cuenta.id) {
-                      setQMetaOrigenAhorroId(null);
-                    }
-                    setCuentaId(cuenta.id);
-                  }}
-                  style={[chipInactivo, qCuentaId === cuenta.id && styles.chipActivo]}
-                >
-                  <Text
-                    style={[
-                      chipTextoInactivo,
-                      qCuentaId === cuenta.id ? styles.chipTextActivo : null,
-                    ]}
-                  >
-                    {chipTexto(cuenta)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            {selectorMetaAhorro(
-              'Asociar retiro a una meta (opcional)',
-              qCuentaId,
-              qMetaOrigenAhorroId,
-              setQMetaOrigenAhorroId
-            )}
-            <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-              Cuenta destino (llega el dinero)
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
-              style={styles.chipScroll}
-            >
-              {cuentaOptions.filter((cuenta) => (qTipo as string) === 'transferencia' || cuenta.tipo !== 'ahorro').map((cuenta) => (
-                <TouchableOpacity
-                  key={cuenta.id}
-                  accessibilityRole="button"
-                  onPress={() => {
-                    if (qCuentaDestinoId !== cuenta.id) {
-                      setQMetaDestinoAhorroId(null);
-                    }
-                    setCuentaDestinoId(cuenta.id);
-                  }}
-                  style={[
-                    chipInactivo,
-                    qCuentaDestinoId === cuenta.id && styles.chipActivo,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      chipTextoInactivo,
-                      qCuentaDestinoId === cuenta.id ? styles.chipTextActivo : null,
-                    ]}
-                  >
-                    {chipTexto(cuenta)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            {selectorMetaAhorro(
-              'Asociar aporte a una meta (opcional)',
-              qCuentaDestinoId,
-              qMetaDestinoAhorroId,
-              setQMetaDestinoAhorroId
-            )}
-          </>
-        ) : (
-          <>
-            <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-              Cuenta
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
-              style={styles.chipScroll}
-            >
-              {cuentaOptions.filter((cuenta) => (qTipo as string) === 'transferencia' || cuenta.tipo !== 'ahorro').map((cuenta) => (
-                <TouchableOpacity
-                  key={cuenta.id}
-                  accessibilityRole="button"
-                  onPress={() => setCuentaId(cuenta.id)}
-                  style={[chipInactivo, qCuentaId === cuenta.id && styles.chipActivo]}
-                >
-                  <Text
-                    style={[
-                      chipTextoInactivo,
-                      qCuentaId === cuenta.id ? styles.chipTextActivo : null,
-                    ]}
-                  >
-                    {chipTexto(cuenta)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </>
-        )}
-
-        {qTipo !== 'transferencia' ? (
-          <>
-        <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-          Categoría
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chipRow}
-          style={styles.chipScroll}
-        >
-          <TouchableOpacity
-            accessibilityRole="button"
-            onPress={() => setQCategoriaId(null)}
-            style={[chipInactivo, qCategoriaId === null && styles.chipActivo]}
-          >
-            <Text
-              style={[
-                chipTextoInactivo,
-                qCategoriaId === null ? styles.chipTextActivo : null,
-              ]}
-            >
-              Sin categoría
-            </Text>
-          </TouchableOpacity>
-          {categoriasRegistro.map((categoria) => (
-            <TouchableOpacity
-              key={categoria.id}
-              accessibilityRole="button"
-              onPress={() => setQCategoriaId(categoria.id)}
-              style={[chipInactivo, qCategoriaId === categoria.id && styles.chipActivo]}
-            >
-              <Text
-                style={[
-                  chipTextoInactivo,
-                  qCategoriaId === categoria.id ? styles.chipTextActivo : null,
-                ]}
-              >
-                {categoria.nombre}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-
-        {etiquetaOptions.length > 0 ? (
-          <>
-            <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-              Etiquetas
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
-              style={styles.chipScroll}
-            >
-              {etiquetaOptions.map((etiqueta) => (
-                <TouchableOpacity
-                  key={etiqueta.id}
-                  accessibilityRole="button"
-                  onPress={() => setQTagIds((previo) => toggleTag(previo, etiqueta.id))}
-                  style={[
-                    chipInactivo,
-                    qTagIds.includes(etiqueta.id) && styles.chipActivo,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      chipTextoInactivo,
-                      qTagIds.includes(etiqueta.id)
-                        ? styles.chipTextActivo
-                        : null,
-                    ]}
-                  >
-                    {textoEtiqueta(etiqueta)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </>
-        ) : null}
-
-        {qTipo === 'gasto' ? (
-          <>
-            <View
-              style={styles.itemsHeader}
-              lightColor="transparent"
-              darkColor="transparent"
-            >
-              <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-                Artículos del gasto
-              </Text>
-              <TouchableOpacity accessibilityRole="button" onPress={agregarItem}>
-                <Text style={styles.agregarText}>＋ Agregar artículo</Text>
-              </TouchableOpacity>
-            </View>
-            {qItems.length === 0 ? (
-              <Text
-                style={styles.itemAyuda}
-                lightColor="#6b7280"
-                darkColor="#9ca3af"
-              >
-                Agrega al menos un artículo; el total se calcula sumando los
-                precios.
-              </Text>
-            ) : null}
-            {qItems.map((item, index) => {
-              const subcats = subcatsDeItem(item.categoriaId);
-              return (
-                <View
-                  key={`qitem-${index}`}
-                  style={styles.itemCard}
-                  lightColor="#f9fafb"
-                  darkColor="#111827"
-                >
-                  <View
-                    style={styles.itemHeader}
-                    lightColor="transparent"
-                    darkColor="transparent"
-                  >
-                    <Text style={styles.itemHeading}>Artículo {index + 1}</Text>
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      disabled={qCreandoEtiqueta !== null}
-                      onPress={() => quitarItem(index)}
-                    >
-                      <Text style={styles.removeText}>Quitar</Text>
-                    </TouchableOpacity>
-                  </View>
-                  <TextInput
-                    accessibilityLabel={`Nombre del artículo ${index + 1}`}
-                    value={item.producto}
-                    onChangeText={(producto) =>
-                      actualizarItem(index, { producto })
-                    }
-                    placeholder="Nombre del artículo"
-                    placeholderTextColor={
-                      colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
-                    }
-                    style={inputStyle}
-                  />
-                  <TextInput
-                    accessibilityLabel={`Precio del artículo ${index + 1}`}
-                    value={item.precio}
-                    onChangeText={(precio) =>
-                      actualizarItem(index, {
-                        precio: formatearMontoEnEntrada(precio),
-                      })
-                    }
-                    placeholder="Precio (ej: 1.990)"
-                    placeholderTextColor={
-                      colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
-                    }
-                    keyboardType={Platform.OS === 'web' ? 'default' : 'numeric'}
-                    style={inputStyle}
-                  />
-                  <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-                    Categoría del artículo
-                  </Text>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.chipRow}
-                    style={styles.chipScroll}
-                  >
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      onPress={() =>
-                        actualizarItem(index, {
-                          categoriaId: null,
-                          subcategoriaId: null,
-                        })
-                      }
-                      style={[
-                        chipInactivo,
-                        item.categoriaId === null && styles.chipActivo,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          chipTextoInactivo,
-                          item.categoriaId === null
-                            ? styles.chipTextActivo
-                            : null,
-                        ]}
-                      >
-                        Sin categoría
-                      </Text>
-                    </TouchableOpacity>
-                    {categoriasArticulo.map((categoria) => (
-                      <TouchableOpacity
-                        key={categoria.id}
-                        accessibilityRole="button"
-                        onPress={() =>
-                          actualizarItem(index, {
-                            categoriaId: categoria.id,
-                            subcategoriaId: null,
-                          })
-                        }
-                        style={[
-                          chipInactivo,
-                          item.categoriaId === categoria.id && styles.chipActivo,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            chipTextoInactivo,
-                            item.categoriaId === categoria.id
-                              ? styles.chipTextActivo
-                              : null,
-                          ]}
-                        >
-                          {categoria.nombre}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                  {subcats.length > 0 ? (
-                    <>
-                      <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-                        Subcategoría
-                      </Text>
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.chipRow}
-                        style={styles.chipScroll}
-                      >
-                        <TouchableOpacity
-                          accessibilityRole="button"
-                          onPress={() =>
-                            actualizarItem(index, { subcategoriaId: null })
-                          }
-                          style={[
-                            chipInactivo,
-                            item.subcategoriaId === null && styles.chipActivo,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              chipTextoInactivo,
-                              item.subcategoriaId === null
-                                ? styles.chipTextActivo
-                                : null,
-                            ]}
-                          >
-                            Ninguna
-                          </Text>
-                        </TouchableOpacity>
-                        {subcats.map((sub) => (
-                          <TouchableOpacity
-                            key={sub.id}
-                            accessibilityRole="button"
-                            onPress={() =>
-                              actualizarItem(index, { subcategoriaId: sub.id })
-                            }
-                            style={[
-                              chipInactivo,
-                              item.subcategoriaId === sub.id &&
-                                styles.chipActivo,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                chipTextoInactivo,
-                                item.subcategoriaId === sub.id
-                                  ? styles.chipTextActivo
-                                  : null,
-                              ]}
-                            >
-                              {sub.nombre}
-                            </Text>
-                          </TouchableOpacity>
-                        ))}
-                      </ScrollView>
-                    </>
-                  ) : null}
-                  <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-                    Etiquetas del artículo
-                  </Text>
-                  {etiquetaOptions.length > 0 ? (
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.chipRow}
-                      style={styles.chipScroll}
-                    >
-                      {etiquetaOptions.map((etiqueta) => (
-                        <TouchableOpacity
-                          key={etiqueta.id}
-                          accessibilityRole="button"
-                          onPress={() =>
-                            actualizarItem(index, {
-                              etiquetaIds: item.etiquetaIds.includes(etiqueta.id)
-                                ? item.etiquetaIds.filter(
-                                    (id) => id !== etiqueta.id
-                                  )
-                                : [...item.etiquetaIds, etiqueta.id],
-                            })
-                          }
-                          style={[
-                            chipInactivo,
-                            item.etiquetaIds.includes(etiqueta.id) &&
-                              styles.chipActivo,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              chipTextoInactivo,
-                              item.etiquetaIds.includes(etiqueta.id)
-                                ? styles.chipTextActivo
-                                : null,
-                            ]}
-                          >
-                            {textoEtiqueta(etiqueta)}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </ScrollView>
-                  ) : (
-                    <Text
-                      style={styles.itemAyuda}
-                      lightColor="#6b7280"
-                      darkColor="#9ca3af"
-                    >
-                      Aún no tienes etiquetas. Puedes crear una aquí.
-                    </Text>
-                  )}
-                  <TextInput
-                    accessibilityLabel={`Nueva etiqueta del artículo ${index + 1}`}
-                    value={item.nuevaEtiqueta}
-                    onChangeText={(nuevaEtiqueta) =>
-                      actualizarItem(index, { nuevaEtiqueta })
-                    }
-                    editable={qCreandoEtiqueta === null}
-                    placeholder="Nueva etiqueta del artículo"
-                    placeholderTextColor={
-                      colorScheme === 'dark' ? '#9ca3af' : '#6b7280'
-                    }
-                    style={inputStyle}
-                  />
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    onPress={() => void crearEtiquetaItem(index)}
-                    disabled={
-                      qCreandoEtiqueta !== null ||
-                      !item.nuevaEtiqueta.trim()
-                    }
-                    style={[
-                      styles.miniBoton,
-                      (qCreandoEtiqueta !== null ||
-                        !item.nuevaEtiqueta.trim()) &&
-                        styles.miniBotonDisabled,
-                    ]}
-                  >
-                    {qCreandoEtiqueta === index ? (
-                      <ActivityIndicator size="small" color="#4338ca" />
-                    ) : (
-                      <Text style={styles.miniBotonText}>
-                        Crear y asignar etiqueta
-                      </Text>
-                    )}
-                  </TouchableOpacity>
-                </View>
-              );
-            })}
-            <View
-              style={[
-                styles.totalGastoBox,
-                {
-                  borderColor: inputColors.borderColor,
-                  backgroundColor: inputColors.backgroundColor,
-                },
-              ]}
-              lightColor="transparent"
-              darkColor="transparent"
-            >
-              <Text style={styles.labelMini} lightColor="#6b7280" darkColor="#9ca3af">
-                Total del gasto (suma de artículos)
-              </Text>
-              <Text
-                style={[styles.totalGastoValor, { color: inputColors.color }]}
-              >
-                {formatChileanPesos(sumaItems(qItems))}
-              </Text>
-            </View>
-          </>
-        ) : null}
-          </>
-        ) : null}
-
-        <TouchableOpacity
-          accessibilityRole="button"
-          onPress={() => void enviarRapido()}
-          disabled={qSaving}
-          style={styles.guardarButton}
-        >
-          <Text style={styles.guardarText}>
-            {qSaving ? 'Registrando...' : 'Registrar'}
-          </Text>
-        </TouchableOpacity>
-      </View>
+      <RegistroRapidoIngresosGastos
+        colorScheme={colorScheme}
+        cuentaOptions={cuentaOptions}
+        categoriasRegistro={categoriasRegistro}
+        categoriasArticulo={categoriasArticulo}
+        etiquetaOptions={etiquetaOptions}
+        qTipo={qTipo}
+        setQTipo={setQTipo}
+        qNombre={qNombre}
+        setQNombre={setQNombre}
+        qMonto={qMonto}
+        setQMonto={setQMonto}
+        qFecha={qFecha}
+        setQFecha={setQFecha}
+        qCuentaId={qCuentaId}
+        setCuentaId={setCuentaId}
+        qCuentaDestinoId={qCuentaDestinoId}
+        setCuentaDestinoId={setCuentaDestinoId}
+        qMetaOrigenAhorroId={qMetaOrigenAhorroId}
+        setQMetaOrigenAhorroId={setQMetaOrigenAhorroId}
+        qMetaDestinoAhorroId={qMetaDestinoAhorroId}
+        setQMetaDestinoAhorroId={setQMetaDestinoAhorroId}
+        qCategoriaId={qCategoriaId}
+        setQCategoriaId={setQCategoriaId}
+        qTagIds={qTagIds}
+        setQTagIds={setQTagIds}
+        qItems={qItems}
+        qCreandoEtiqueta={qCreandoEtiqueta}
+        qSaving={qSaving}
+        inputColors={inputColors}
+        inputStyle={inputStyle}
+        inputBoxStyle={inputBoxStyle}
+        chipInactivo={chipInactivo}
+        chipTextoInactivo={chipTextoInactivo}
+        selectorMetaAhorro={selectorMetaAhorro}
+        toggleTag={toggleTag}
+        agregarItem={agregarItem}
+        actualizarItem={actualizarItem}
+        quitarItem={quitarItem}
+        subcatsDeItem={subcatsDeItem}
+        crearEtiquetaItem={crearEtiquetaItem}
+        enviarRapido={enviarRapido}
+      />
 
       {message ? (
         <Text style={styles.message} lightColor="#15803d" darkColor="#86efac">
