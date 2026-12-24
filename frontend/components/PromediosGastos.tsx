@@ -48,6 +48,16 @@ function inicioSemanaUtc(fecha: Date) {
   return inicio;
 }
 
+function clavePeriodo(fecha: string, periodicidad: Periodicidad) {
+  const fechaDia = fecha.slice(0, 10);
+  if (periodicidad === 'diario') return fechaDia;
+  if (periodicidad === 'mensual') return fechaDia.slice(0, 7);
+  const date = diaUtc(fechaDia);
+  if (!date) return fechaDia;
+  const inicio = inicioSemanaUtc(date);
+  return `${inicio.getUTCFullYear()}-${String(inicio.getUTCMonth() + 1).padStart(2, '0')}-${String(inicio.getUTCDate()).padStart(2, '0')}`;
+}
+
 function claveSubcategoria(categoria: string | null, subcategoria: string | null) {
   return `${categoria ?? ''}|${subcategoria ?? ''}`;
 }
@@ -87,47 +97,38 @@ export default function PromediosGastos({
     });
 
     if (gastos.length === 0) {
-      return { grupos: [], periodosObservados: 0 };
+      return { grupos: [] };
     }
 
-    const fechas = gastos
-      .map(({ movimiento }) => diaUtc(movimiento.fecha!))
-      .filter((fecha): fecha is Date => fecha !== null)
-      .sort((a, b) => a.getTime() - b.getTime());
-    const fechaInicio = fechas[0];
-    const fechaFin = diaUtc(hoyIso);
-    if (!fechaInicio || !fechaFin) return { grupos: [], periodosObservados: 0 };
-
-    let periodosObservados = 1;
-    if (periodicidad === 'diario') {
-      periodosObservados =
-        Math.floor((fechaFin.getTime() - fechaInicio.getTime()) / 86400000) + 1;
-    } else if (periodicidad === 'semanal') {
-      const inicioSemana = inicioSemanaUtc(fechaInicio);
-      const finSemana = inicioSemanaUtc(fechaFin);
-      periodosObservados =
-        Math.floor((finSemana.getTime() - inicioSemana.getTime()) / (7 * 86400000)) + 1;
-    } else {
-      periodosObservados =
-        (fechaFin.getUTCFullYear() - fechaInicio.getUTCFullYear()) * 12 +
-        fechaFin.getUTCMonth() -
-        fechaInicio.getUTCMonth() +
-        1;
-    }
-
-    const montos = new Map<string, { nombre: string; detalle: string | null; total: number }>();
+    const montos = new Map<
+      string,
+      {
+        nombre: string;
+        detalle: string | null;
+        total: number;
+        periodosConGasto: Set<string>;
+      }
+    >();
     const sumar = (
       clave: string,
       nombre: string,
       detalle: string | null,
-      monto: number
+      monto: number,
+      periodo: string
     ) => {
-      const grupo = montos.get(clave) ?? { nombre, detalle, total: 0 };
+      const grupo = montos.get(clave) ?? {
+        nombre,
+        detalle,
+        total: 0,
+        periodosConGasto: new Set<string>(),
+      };
       grupo.total += monto;
+      grupo.periodosConGasto.add(periodo);
       montos.set(clave, grupo);
     };
 
     for (const { movimiento } of gastos) {
+      const periodo = clavePeriodo(movimiento.fecha!, periodicidad);
       const sumaArticulos = movimiento.items.reduce(
         (suma, item) => suma + (item.monto ?? 0),
         0
@@ -160,34 +161,41 @@ export default function PromediosGastos({
             parte.categoria ?? '',
             parte.categoria ?? 'Sin categoría',
             null,
-            parte.monto
+            parte.monto,
+            periodo
           );
         } else if (agrupacion === 'subcategoria') {
           sumar(
             claveSubcategoria(parte.categoria, parte.subcategoria),
             parte.subcategoria ?? 'Sin subcategoría',
             parte.categoria ?? 'Sin categoría',
-            parte.monto
+            parte.monto,
+            periodo
           );
         } else if (parte.etiquetas.length > 0) {
           for (const etiqueta of parte.etiquetas) {
-            sumar(etiqueta, etiqueta, null, parte.monto);
+            sumar(etiqueta, etiqueta, null, parte.monto, periodo);
           }
         } else {
-          sumar('', 'Sin etiqueta', null, parte.monto);
+          sumar('', 'Sin etiqueta', null, parte.monto, periodo);
         }
       }
     }
 
     return {
       grupos: [...montos.entries()]
-        .map(([clave, grupo]) => ({
-          clave,
-          ...grupo,
-          promedio: grupo.total / periodosObservados,
-        }))
+        .map(([clave, grupo]) => {
+          const periodosConGasto = grupo.periodosConGasto.size;
+          return {
+            clave,
+            nombre: grupo.nombre,
+            detalle: grupo.detalle,
+            total: grupo.total,
+            periodosConGasto,
+            promedio: grupo.total / periodosConGasto,
+          };
+        })
         .sort((a, b) => b.promedio - a.promedio),
-      periodosObservados,
     };
   }, [movimientos, agrupacion, periodicidad]);
 
@@ -206,7 +214,7 @@ export default function PromediosGastos({
   return (
     <View style={styles.contenido}>
       <Text style={[styles.descripcion, { color: colores.secundario }]}>
-        Promedio de gastos por período, calculado desde tu primer gasto registrado hasta hoy.
+        Promedio por grupo, usando solo los días, semanas o meses en que tuvo gastos.
       </Text>
       <View style={[styles.selector, { backgroundColor: colores.fondoToggle }]}>
         {AGRUPACIONES.map((opcion) => {
@@ -261,13 +269,11 @@ export default function PromediosGastos({
         </Text>
       ) : (
         <>
-          <Text style={[styles.nota, { color: colores.secundario }]}>
-            Promedio basado en {datos.periodosObservados}{' '}
-            {datos.periodosObservados === 1 ? textoPeriodo : textoPeriodoPlural} observados.
-            {agrupacion === 'etiqueta'
-              ? ' Un gasto con varias etiquetas se cuenta en cada etiqueta.'
-              : ''}
-          </Text>
+          {agrupacion === 'etiqueta' ? (
+            <Text style={[styles.nota, { color: colores.secundario }]}>
+              Un gasto con varias etiquetas se cuenta en cada etiqueta.
+            </Text>
+          ) : null}
           {datos.grupos.slice(0, 10).map((grupo) => (
             <View
               key={grupo.clave}
@@ -291,6 +297,10 @@ export default function PromediosGastos({
                   {formatChileanPesos(grupo.promedio)}
                 </Text>
               </View>
+              <Text style={[styles.detalle, { color: colores.secundario }]}>
+                {grupo.periodosConGasto}{' '}
+                {grupo.periodosConGasto === 1 ? textoPeriodo : textoPeriodoPlural} con gasto
+              </Text>
               <View style={[styles.pista, { backgroundColor: colores.barraFondo }]}>
                 <View
                   style={[
