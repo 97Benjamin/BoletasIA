@@ -23,6 +23,7 @@ import GraficoGastosPorGrupo, {
   type MovimientoDesglose,
   type SeleccionDesglose,
 } from '@/components/GraficoGastosPorGrupo';
+import PromediosGastos from '@/components/PromediosGastos';
 import ProyeccionSaldo from '@/components/ProyeccionSaldo';
 import SelectorFecha from '@/components/SelectorFecha';
 import type { User } from '@supabase/supabase-js';
@@ -2032,14 +2033,23 @@ export default function TransactionsScreen() {
             </TouchableOpacity>
           </View>
           {vista === 'resumen' && user?.id ? (
-            <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
-              <Text style={styles.sectionTitle}>Proyección de saldo</Text>
-              <ProyeccionSaldo
-                userId={user.id}
-                cuentas={cuentasGrafico}
-                colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
-              />
-            </View>
+            <>
+              <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+                <Text style={styles.sectionTitle}>Promedios de gastos</Text>
+                <PromediosGastos
+                  movimientos={movimientosDesglose}
+                  colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
+                />
+              </View>
+              <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+                <Text style={styles.sectionTitle}>Proyección de saldo</Text>
+                <ProyeccionSaldo
+                  userId={user.id}
+                  cuentas={cuentasGrafico}
+                  colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
+                />
+              </View>
+            </>
           ) : (
             <View style={styles.messageCard} lightColor="#ffffff" darkColor="#1f2937">
               <Text style={styles.message} lightColor="#6b7280" darkColor="#9ca3af">
@@ -2082,6 +2092,13 @@ export default function TransactionsScreen() {
                   movimientos={movimientosDesglose}
                   colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
                   onSeleccionar={verMovimientosDeGrupo}
+                />
+              </View>
+              <View style={styles.card} lightColor="#ffffff" darkColor="#1f2937">
+                <Text style={styles.sectionTitle}>Promedios de gastos</Text>
+                <PromediosGastos
+                  movimientos={movimientosDesglose}
+                  colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}
                 />
               </View>
               {user?.id ? (
