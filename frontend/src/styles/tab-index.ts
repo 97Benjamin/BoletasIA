@@ -369,6 +369,30 @@ export const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 1,
   },
+  creditDetailButton: {
+    paddingVertical: 4,
+    marginTop: 2,
+  },
+  creditDetailText: {
+    color: '#4f46e5',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  creditDetailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginVertical: 8,
+    gap: 12,
+  },
+  creditDetailLabel: {
+    fontSize: 14,
+  },
+  creditDetailValue: {
+    fontSize: 16,
+    fontWeight: '700',
+    textAlign: 'right',
+  },
   removeText: {
     fontSize: 12,
     fontWeight: '600',

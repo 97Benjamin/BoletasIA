@@ -358,6 +358,9 @@ export default function AccountScreen() {
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [accountsError, setAccountsError] = useState('');
   const [accountsReload, setAccountsReload] = useState(0);
+  const [creditCardDetails, setCreditCardDetails] = useState<AccountRow | null>(
+    null
+  );
   const [facturacionTarjetas, setFacturacionTarjetas] = useState<
     Record<string, FacturacionTarjeta>
   >({});
@@ -3445,6 +3448,15 @@ export default function AccountScreen() {
                         : formatChileanPesos(account.saldoActual)}
                     </Text>
                   )}
+                  {esCredito ? (
+                    <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={() => setCreditCardDetails(account)}
+                        style={styles.creditDetailButton}
+                    >
+                        <Text style={styles.creditDetailText}>Detalles</Text>
+                    </TouchableOpacity>
+                  ) : null}
                   {esAhorro ? (
                     <Text style={styles.creditoLinea} lightColor="#6b7280" darkColor="#9ca3af">
                       Crecimiento {account.tasaCrecimiento ?? 0}% anual
@@ -3487,6 +3499,83 @@ export default function AccountScreen() {
           </View>
         ) : null}
       </View>
+
+      <Modal
+        visible={creditCardDetails !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCreditCardDetails(null)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setCreditCardDetails(null)}
+        >
+          <TouchableOpacity activeOpacity={1} onPress={() => {}}>
+            <View
+              style={styles.modalCard}
+              lightColor="#ffffff"
+              darkColor="#1f2937"
+            >
+              {creditCardDetails ? (
+                <>
+                  <Text style={styles.modalTitle}>
+                    {creditCardDetails.banco ??
+                      creditCardDetails.nombre ??
+                      'Tarjeta de crédito'}
+                  </Text>
+                  <View
+                    style={styles.creditDetailRow}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <Text style={styles.creditDetailLabel}>
+                      Saldo disponible
+                    </Text>
+                    <Text style={styles.creditDetailValue}>
+                      {creditCardDetails.saldoActual === null
+                        ? 'No disponible'
+                        : formatChileanPesos(creditCardDetails.saldoActual)}
+                    </Text>
+                  </View>
+                  <View
+                    style={styles.creditDetailRow}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <Text style={styles.creditDetailLabel}>Deuda</Text>
+                    <Text style={styles.creditDetailValue}>
+                      {creditCardDetails.cupo === null ||
+                      creditCardDetails.saldoActual === null
+                        ? 'No disponible'
+                        : formatChileanPesos(
+                            Math.max(
+                              creditCardDetails.cupo -
+                                creditCardDetails.saldoActual,
+                              0
+                            )
+                          )}
+                    </Text>
+                  </View>
+                  <View
+                    style={styles.nameActions}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={() => setCreditCardDetails(null)}
+                      style={styles.cancelButton}
+                    >
+                      <Text style={styles.cancelText}>Cerrar</Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : null}
+            </View>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
 
       <View
         style={styles.cuentasHeader}
