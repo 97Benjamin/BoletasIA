@@ -360,6 +360,14 @@ export const styles = StyleSheet.create({
   accountRight: {
     alignItems: 'flex-end',
   },
+  creditOverview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  creditOverviewValues: {
+    alignItems: 'flex-end',
+  },
   balanceValue: {
     fontSize: 18,
     fontWeight: 'bold',
@@ -371,7 +379,6 @@ export const styles = StyleSheet.create({
   },
   creditDetailButton: {
     paddingVertical: 4,
-    marginTop: 2,
   },
   creditDetailText: {
     color: '#4f46e5',
@@ -392,6 +399,12 @@ export const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
     textAlign: 'right',
+    flexShrink: 1,
+  },
+  creditDetailPeriod: {
+    alignSelf: 'flex-end',
+    marginTop: -4,
+    marginBottom: 4,
   },
   removeText: {
     fontSize: 12,

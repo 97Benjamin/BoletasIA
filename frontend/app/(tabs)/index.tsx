@@ -3314,13 +3314,17 @@ export default function AccountScreen() {
                 ? Math.max(cupo - disponible, 0)
                 : null;
             const deudaColor =
-              deuda !== null && deuda > 0
+              deuda === null
                 ? colorScheme === 'dark'
-                  ? '#f87171'
-                  : '#b91c1c'
-                : colorScheme === 'dark'
-                  ? '#34d399'
-                  : '#15803d';
+                  ? '#9ca3af'
+                  : '#6b7280'
+                : deuda > 0
+                  ? colorScheme === 'dark'
+                    ? '#f87171'
+                    : '#b91c1c'
+                  : colorScheme === 'dark'
+                    ? '#34d399'
+                    : '#15803d';
             return (
               <View
                 key={account.id}
@@ -3352,95 +3356,37 @@ export default function AccountScreen() {
                   darkColor="transparent"
                 >
                   {esCredito ? (
-                    cupo === null || disponible === null ? (
-                      <Text
-                        style={styles.creditoLinea}
-                        lightColor="#6b7280"
-                        darkColor="#9ca3af"
+                    <View
+                      style={styles.creditOverview}
+                      lightColor="transparent"
+                      darkColor="transparent"
+                    >
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={() => setCreditCardDetails(account)}
+                        style={styles.creditDetailButton}
                       >
-                        Cupo no definido
-                      </Text>
-                    ) : (
-                      <>
-                        <Text
-                          style={styles.creditoLinea}
-                          lightColor="#6b7280"
-                          darkColor="#9ca3af"
-                        >
-                          Cupo {formatChileanPesos(cupo)}
-                        </Text>
-                        <Text
-                          style={[styles.creditoLinea, { color: deudaColor }]}
-                        >
-                          Deuda {formatChileanPesos(deuda ?? 0)}
-                        </Text>
-                        {account.diaCorte === null ? (
-                          <Text
-                            style={styles.creditoLinea}
-                            lightColor="#6b7280"
-                            darkColor="#9ca3af"
-                          >
-                            Configura el día de corte para ver lo facturado
-                          </Text>
-                        ) : facturacionLoading ? (
-                          <Text
-                            style={styles.creditoLinea}
-                            lightColor="#6b7280"
-                            darkColor="#9ca3af"
-                          >
-                            Calculando facturación...
-                          </Text>
-                        ) : facturacionError ? (
-                          <>
-                            <Text
-                              style={styles.errorInline}
-                              lightColor="#b91c1c"
-                              darkColor="#fca5a5"
-                            >
-                              {facturacionError}
-                            </Text>
-                            <TouchableOpacity
-                              accessibilityRole="button"
-                              onPress={() =>
-                                setAccountsReload((reload) => reload + 1)
-                              }
-                            >
-                              <Text
-                                style={styles.retryText}
-                                lightColor="#4f46e5"
-                                darkColor="#a5b4fc"
-                              >
-                                Reintentar
-                              </Text>
-                            </TouchableOpacity>
-                          </>
-                        ) : facturacionTarjetas[account.id] ? (
-                          <Text
-                            style={styles.creditoLinea}
-                            lightColor="#6b7280"
-                            darkColor="#9ca3af"
-                          >
-                            Facturado (
-                            {fechaCorta(facturacionTarjetas[account.id].inicio)}–
-                            {fechaCorta(facturacionTarjetas[account.id].fin)}):{' '}
-                            {formatChileanPesos(
-                              facturacionTarjetas[account.id].monto
-                            )}
-                          </Text>
-                        ) : (
-                          <Text
-                            style={styles.creditoLinea}
-                            lightColor="#6b7280"
-                            darkColor="#9ca3af"
-                          >
-                            Facturación no disponible
-                          </Text>
-                        )}
+                        <Text style={styles.creditDetailText}>Detalles</Text>
+                      </TouchableOpacity>
+                      <View
+                        style={styles.creditOverviewValues}
+                        lightColor="transparent"
+                        darkColor="transparent"
+                      >
                         <Text style={styles.balanceValue}>
-                          Disponible {formatChileanPesos(disponible)}
+                          Disponible{' '}
+                          {disponible === null
+                            ? 'No disponible'
+                            : formatChileanPesos(disponible)}
                         </Text>
-                      </>
-                    )
+                        <Text style={[styles.creditoLinea, { color: deudaColor }]}>
+                          Deuda{' '}
+                          {deuda === null
+                            ? 'No disponible'
+                            : formatChileanPesos(deuda)}
+                        </Text>
+                      </View>
+                    </View>
                   ) : (
                     <Text style={styles.balanceValue}>
                       {account.saldoActual === null
@@ -3448,15 +3394,6 @@ export default function AccountScreen() {
                         : formatChileanPesos(account.saldoActual)}
                     </Text>
                   )}
-                  {esCredito ? (
-                    <TouchableOpacity
-                        accessibilityRole="button"
-                        onPress={() => setCreditCardDetails(account)}
-                        style={styles.creditDetailButton}
-                    >
-                        <Text style={styles.creditDetailText}>Detalles</Text>
-                    </TouchableOpacity>
-                  ) : null}
                   {esAhorro ? (
                     <Text style={styles.creditoLinea} lightColor="#6b7280" darkColor="#9ca3af">
                       Crecimiento {account.tasaCrecimiento ?? 0}% anual
@@ -3520,22 +3457,20 @@ export default function AccountScreen() {
               {creditCardDetails ? (
                 <>
                   <Text style={styles.modalTitle}>
-                    {creditCardDetails.banco ??
-                      creditCardDetails.nombre ??
-                      'Tarjeta de crédito'}
+                    {creditCardDetails.banco
+                      ? `Crédito · ${creditCardDetails.banco}`
+                      : creditCardDetails.nombre ?? 'Tarjeta de crédito'}
                   </Text>
                   <View
                     style={styles.creditDetailRow}
                     lightColor="transparent"
                     darkColor="transparent"
                   >
-                    <Text style={styles.creditDetailLabel}>
-                      Saldo disponible
-                    </Text>
+                    <Text style={styles.creditDetailLabel}>Cupo total</Text>
                     <Text style={styles.creditDetailValue}>
-                      {creditCardDetails.saldoActual === null
+                      {creditCardDetails.cupo === null
                         ? 'No disponible'
-                        : formatChileanPesos(creditCardDetails.saldoActual)}
+                        : formatChileanPesos(creditCardDetails.cupo)}
                     </Text>
                   </View>
                   <View
@@ -3557,6 +3492,96 @@ export default function AccountScreen() {
                           )}
                     </Text>
                   </View>
+                  <View
+                    style={styles.creditDetailRow}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <Text style={styles.creditDetailLabel}>Saldo disponible</Text>
+                    <Text style={styles.creditDetailValue}>
+                      {creditCardDetails.saldoActual === null
+                        ? 'No disponible'
+                        : formatChileanPesos(creditCardDetails.saldoActual)}
+                    </Text>
+                  </View>
+                  <View
+                    style={styles.creditDetailRow}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <Text style={styles.creditDetailLabel}>Día de corte</Text>
+                    <Text style={styles.creditDetailValue}>
+                      {creditCardDetails.diaCorte ?? 'No configurado'}
+                    </Text>
+                  </View>
+                  <View
+                    style={styles.creditDetailRow}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <Text style={styles.creditDetailLabel}>Día de pago</Text>
+                    <Text style={styles.creditDetailValue}>
+                      {creditCardDetails.diaPago ?? 'No configurado'}
+                    </Text>
+                  </View>
+                  <View
+                    style={styles.creditDetailRow}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <Text style={styles.creditDetailLabel}>Facturación actual</Text>
+                    {creditCardDetails.diaCorte === null ? (
+                      <Text style={styles.creditDetailValue}>
+                        Configura el día de corte
+                      </Text>
+                    ) : facturacionLoading ? (
+                      <Text style={styles.creditDetailValue}>
+                        Calculando...
+                      </Text>
+                    ) : facturacionError ? (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={() =>
+                          setAccountsReload((reload) => reload + 1)
+                        }
+                      >
+                        <Text style={styles.creditDetailText}>Reintentar</Text>
+                      </TouchableOpacity>
+                    ) : facturacionTarjetas[creditCardDetails.id] ? (
+                      <Text style={styles.creditDetailValue}>
+                        {formatChileanPesos(
+                          facturacionTarjetas[creditCardDetails.id].monto
+                        )}
+                      </Text>
+                    ) : (
+                      <Text style={styles.creditDetailValue}>
+                        No disponible
+                      </Text>
+                    )}
+                  </View>
+                  {creditCardDetails.diaCorte !== null &&
+                  facturacionTarjetas[creditCardDetails.id] &&
+                  !facturacionLoading &&
+                  !facturacionError ? (
+                    <Text
+                      style={[styles.accountSubtitle, styles.creditDetailPeriod]}
+                      lightColor="#6b7280"
+                      darkColor="#9ca3af"
+                    >
+                      Período{' '}
+                      {fechaCorta(facturacionTarjetas[creditCardDetails.id].inicio)}–
+                      {fechaCorta(facturacionTarjetas[creditCardDetails.id].fin)}
+                    </Text>
+                  ) : null}
+                  {facturacionError ? (
+                    <Text
+                      style={styles.errorInline}
+                      lightColor="#b91c1c"
+                      darkColor="#fca5a5"
+                    >
+                      {facturacionError}
+                    </Text>
+                  ) : null}
                   <View
                     style={styles.nameActions}
                     lightColor="transparent"
