@@ -10,6 +10,7 @@ import { usePulsoDatos } from '@/src/utils/cambios';
 import { formatChileanPesos } from '@/src/utils/currency';
 import { calcularPromediosGastos } from '@/src/utils/promedios-gastos';
 import {
+  fechaEnPeriodoFacturacion,
   fechaPagoDespuesDelCorte,
   periodoFacturacionDeMes,
 } from '@/src/utils/facturacion-tarjeta';
@@ -520,8 +521,11 @@ export default function ProyeccionSaldo({
           const montoFacturado = gastosTarjeta.reduce((total, movimiento) =>
             movimiento.cuentaId === pago.cuentaId &&
             movimiento.tipo === 'gasto' &&
-            movimiento.fecha > pago.inicio &&
-            movimiento.fecha <= pago.fin
+            fechaEnPeriodoFacturacion(
+              movimiento.fecha,
+              pago.inicio,
+              pago.fin
+            )
               ? total + movimiento.monto
               : total, 0
           );

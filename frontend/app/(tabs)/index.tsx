@@ -18,6 +18,7 @@ import { confirmar } from '@/src/utils/confirmar';
 import { formatChileanPesos } from '@/src/utils/currency';
 import {
   cicloFacturacionActual,
+  fechaEnPeriodoFacturacion,
   periodoFacturacionDeMes,
 } from '@/src/utils/facturacion-tarjeta';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
@@ -705,8 +706,8 @@ export default function AccountScreen() {
           .eq('user_id', userId)
           .eq('cuenta_id', Number(idTarjeta))
           .eq('tipo', 'gasto')
-          .gt('fecha', cortesValidos.anteriorInicio)
-          .lte('fecha', cortesValidos.corteActual);
+          .gte('fecha', cortesValidos.anteriorInicio)
+          .lt('fecha', cortesValidos.corteActual);
         if (error) throw error;
         if (!isMounted) return;
 
@@ -716,9 +717,21 @@ export default function AccountScreen() {
             typeof row.fecha === 'string' ? row.fecha.slice(0, 10) : null;
           const monto = numeroDesdeDato(row.total);
           if (!fecha || monto === null) continue;
-          if (fecha <= cortesValidos.corteAnterior) {
+          if (
+            fechaEnPeriodoFacturacion(
+              fecha,
+              cortesValidos.anteriorInicio,
+              cortesValidos.corteAnterior
+            )
+          ) {
             montos.anterior += monto;
-          } else {
+          } else if (
+            fechaEnPeriodoFacturacion(
+              fecha,
+              cortesValidos.corteAnterior,
+              cortesValidos.corteActual
+            )
+          ) {
             montos.actual += monto;
           }
         }

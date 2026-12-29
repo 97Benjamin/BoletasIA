@@ -7,6 +7,14 @@ export type PeriodoFacturacionTarjeta = PeriodoFacturacion & {
   corte: Date;
 };
 
+export function fechaEnPeriodoFacturacion(
+  fecha: string,
+  inicio: string,
+  fin: string
+) {
+  return fecha >= inicio && fecha < fin;
+}
+
 export function fechaCorteEfectiva(anio: number, mes: number, dia: number) {
   const ultimoDia = new Date(anio, mes + 1, 0).getDate();
   const fecha = new Date(anio, mes, Math.min(dia, ultimoDia));
