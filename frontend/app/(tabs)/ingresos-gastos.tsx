@@ -23,6 +23,7 @@ import {
   inputAmount,
   inputAmountText,
   pad2,
+  pagoAnticipadoDe,
   pendienteDe,
   readNumber,
   readText,
@@ -544,10 +545,10 @@ export default function IngresosGastosScreen() {
     }
   }
 
-  function abrirConfirmacion(info: PendienteInfo) {
+  function abrirConfirmacion(info: PendienteInfo, fechaPago = info.fechaBase) {
     setPendiente(info);
     setPMonto(String(info.rec.monto));
-    setPFecha(info.fechaBase);
+    setPFecha(fechaPago);
     setError('');
     setMessage('');
   }
@@ -1441,6 +1442,7 @@ export default function IngresosGastosScreen() {
             rec.ultimoPeriodo &&
             rec.ultimoPeriodo >=
               `${hoy.getFullYear()}-${pad2(hoy.getMonth() + 1)}-01`;
+          const adelantoInfo = pagoAnticipadoDe(rec, hoy);
           const cuentaNombre = cuentaOptions.find(
             (cuenta) => cuenta.id === rec.cuentaId
           )?.nombre;
@@ -1516,6 +1518,15 @@ export default function IngresosGastosScreen() {
                     <Text style={styles.miniBotonText}>
                       Registrar este mes
                     </Text>
+                  </TouchableOpacity>
+                ) : null}
+                {adelantoInfo ? (
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    onPress={() => abrirConfirmacion(adelantoInfo, formatFecha(hoy))}
+                    style={styles.miniBoton}
+                  >
+                    <Text style={styles.miniBotonText}>Adelantar pago</Text>
                   </TouchableOpacity>
                 ) : null}
                 {rec.creditoConsumoId === null ? (

@@ -208,3 +208,39 @@ export function pendienteDe(
     cuotaNumero: null,
   };
 }
+
+export function pagoAnticipadoDe(
+  rec: Recurrente,
+  hoy: Date
+): PendienteInfo | null {
+  if (!rec.activo || rec.creditoConsumoId !== null) return null;
+
+  const hoyIso = formatFecha(hoy);
+  const periodo = `${hoyIso.slice(0, 7)}-01`;
+  if (rec.ultimoPeriodo && rec.ultimoPeriodo >= periodo) return null;
+
+  let fechaBase: string;
+  let cuotaNumero: number | null = null;
+  if (rec.fechaInicio !== null && rec.cantidadCuotas !== null) {
+    cuotaNumero = cuotasResueltas(rec) + 1;
+    if (cuotaNumero > rec.cantidadCuotas) return null;
+    const fechaProgramada = fechaCuota(rec, cuotaNumero);
+    if (!fechaProgramada || fechaProgramada.slice(0, 7) !== hoyIso.slice(0, 7)) {
+      return null;
+    }
+    fechaBase = fechaProgramada;
+  } else {
+    const ultimoDia = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0).getDate();
+    const diaVencimiento = rec.diaDelMes ?? 1;
+    fechaBase = `${hoyIso.slice(0, 7)}-${pad2(Math.min(diaVencimiento, ultimoDia))}`;
+  }
+
+  if (fechaBase <= hoyIso) return null;
+  return {
+    rec,
+    periodo,
+    fechaBase,
+    diaVencimiento: Number(fechaBase.slice(8, 10)),
+    cuotaNumero,
+  };
+}
