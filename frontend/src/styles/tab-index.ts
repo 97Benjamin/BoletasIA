@@ -362,7 +362,7 @@ export const styles = StyleSheet.create({
   },
   creditOverview: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 12,
   },
   creditOverviewValues: {
@@ -378,10 +378,14 @@ export const styles = StyleSheet.create({
     marginTop: 1,
   },
   creditDetailButton: {
-    paddingVertical: 4,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#4f46e5',
+    marginTop: 1,
   },
   creditDetailText: {
-    color: '#4f46e5',
+    color: '#ffffff',
     fontSize: 12,
     fontWeight: '600',
   },
@@ -405,6 +409,38 @@ export const styles = StyleSheet.create({
     alignSelf: 'flex-end',
     marginTop: -4,
     marginBottom: 4,
+    fontSize: 11,
+  },
+  creditDetailsModal: {
+    maxHeight: '90%',
+  },
+  creditDetailsScroll: {
+    flexGrow: 0,
+  },
+  creditDetailsContent: {
+    flexGrow: 1,
+  },
+  creditCutoffEditor: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(148, 163, 184, 0.5)',
+  },
+  creditCutoffLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 8,
+    marginBottom: 4,
+  },
+  creditCutoffField: {
+    borderWidth: 1,
+    borderColor: '#4b5563',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  creditCutoffText: {
+    fontSize: 13,
   },
   removeText: {
     fontSize: 12,

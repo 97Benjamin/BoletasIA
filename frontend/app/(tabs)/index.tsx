@@ -16,7 +16,10 @@ import { supabase } from '@/src/services/supabase';
 import { notificarCambio, usePulsoDatos } from '@/src/utils/cambios';
 import { confirmar } from '@/src/utils/confirmar';
 import { formatChileanPesos } from '@/src/utils/currency';
-import { cicloFacturacionActual } from '@/src/utils/facturacion-tarjeta';
+import {
+  cicloFacturacionActual,
+  periodoFacturacionDeMes,
+} from '@/src/utils/facturacion-tarjeta';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
 import { esCategoriaIngreso } from '@/src/utils/categorias';
@@ -39,10 +42,10 @@ type AccountRow = {
   tasaCrecimiento: number | null;
 };
 
-type FacturacionTarjeta = {
-  monto: number;
-  inicio: string;
-  fin: string;
+type CortesFacturacionTarjeta = {
+  anteriorInicio: string;
+  corteAnterior: string;
+  corteActual: string;
 };
 
 type CreditoConsumoRow = {
@@ -238,7 +241,39 @@ function fechaCorta(iso: string) {
   return new Date(anio, mes - 1, dia).toLocaleDateString('es-CL', {
     day: 'numeric',
     month: 'short',
+    year: 'numeric',
   });
+}
+
+function cortesFacturacionIniciales(account: AccountRow): CortesFacturacionTarjeta | null {
+  if (
+    account.diaCorte === null ||
+    !Number.isInteger(account.diaCorte) ||
+    account.diaCorte < 1 ||
+    account.diaCorte > 31
+  ) {
+    return null;
+  }
+  const actual = cicloFacturacionActual(account.diaCorte);
+  const [anio, mes] = actual.inicio.slice(0, 7).split('-').map(Number);
+  let anteriorInicio: string | null = null;
+  for (let desplazamiento = -2; desplazamiento <= 0; desplazamiento += 1) {
+    const mesBusqueda = new Date(anio, mes - 1 + desplazamiento, 1);
+    const anterior = periodoFacturacionDeMes(
+      mesBusqueda.getFullYear(),
+      mesBusqueda.getMonth(),
+      account.diaCorte
+    );
+    if (anterior.fin === actual.inicio) {
+      anteriorInicio = anterior.inicio;
+      break;
+    }
+  }
+  return {
+    anteriorInicio: anteriorInicio ?? actual.inicio,
+    corteAnterior: actual.inicio,
+    corteActual: actual.fin,
+  };
 }
 
 function fechaIsoValida(value: string) {
@@ -361,11 +396,16 @@ export default function AccountScreen() {
   const [creditCardDetails, setCreditCardDetails] = useState<AccountRow | null>(
     null
   );
-  const [facturacionTarjetas, setFacturacionTarjetas] = useState<
-    Record<string, FacturacionTarjeta>
-  >({});
-  const [facturacionLoading, setFacturacionLoading] = useState(false);
-  const [facturacionError, setFacturacionError] = useState('');
+  const [creditInvoiceCuts, setCreditInvoiceCuts] =
+    useState<CortesFacturacionTarjeta | null>(null);
+  const [creditInvoiceComparison, setCreditInvoiceComparison] = useState<{
+    anterior: number;
+    actual: number;
+  } | null>(null);
+  const [creditInvoiceComparisonLoading, setCreditInvoiceComparisonLoading] =
+    useState(false);
+  const [creditInvoiceComparisonError, setCreditInvoiceComparisonError] =
+    useState('');
   const [profileName, setProfileName] = useState<string | null>(null);
   const [profileError, setProfileError] = useState('');
   const [editingProfile, setEditingProfile] = useState(false);
@@ -629,122 +669,80 @@ export default function AccountScreen() {
 
   useEffect(() => {
     const userId = user?.id;
-    if (!userId) {
-      setFacturacionTarjetas({});
-      setFacturacionLoading(false);
-      setFacturacionError('');
-      return;
-    }
-    if (accountsLoading) {
-      setFacturacionLoading(true);
-      return;
-    }
-
-    const tarjetas = accounts.filter(
-      (account) =>
-        account.tipo === 'credito' &&
-        account.diaCorte !== null &&
-        Number.isInteger(account.diaCorte) &&
-        account.diaCorte >= 1 &&
-        account.diaCorte <= 31
-    );
-    const accountIds = tarjetas
-      .map((account) => Number(account.id))
-      .filter((id) => Number.isSafeInteger(id) && id > 0);
-    if (accountIds.length === 0) {
-      setFacturacionTarjetas({});
-      setFacturacionLoading(false);
-      setFacturacionError('');
+    const accountId = creditCardDetails?.id;
+    const cuts = creditInvoiceCuts;
+    if (!userId || !accountId || !cuts) {
+      setCreditInvoiceComparison(null);
+      setCreditInvoiceComparisonLoading(false);
+      setCreditInvoiceComparisonError('');
       return;
     }
 
+    if (
+      cuts.anteriorInicio >= cuts.corteAnterior ||
+      cuts.corteAnterior >= cuts.corteActual
+    ) {
+      setCreditInvoiceComparison(null);
+      setCreditInvoiceComparisonLoading(false);
+      setCreditInvoiceComparisonError(
+        'Las fechas deben estar en orden: inicio del ciclo anterior, corte anterior y corte actual.'
+      );
+      return;
+    }
+
+    const cortesValidos = cuts;
+    const idTarjeta = accountId;
     let isMounted = true;
-    setFacturacionLoading(true);
-    setFacturacionError('');
-    const ciclos = new Map(
-      tarjetas.map((account) => [
-        account.id,
-      cicloFacturacionActual(account.diaCorte!),
-      ])
-    );
-    const fechasInicio = [...ciclos.values()].map((ciclo) => ciclo.inicio);
-    const fechasFin = [...ciclos.values()].map((ciclo) => ciclo.fin);
-    const fechaInicio = fechasInicio.sort()[0];
-    const fechaFin = fechasFin.sort().slice(-1)[0];
+    setCreditInvoiceComparison(null);
+    setCreditInvoiceComparisonError('');
+    setCreditInvoiceComparisonLoading(true);
 
-    async function loadFacturacion() {
+    async function loadFacturacionComparada() {
       try {
         const { data, error } = await supabase
           .from('transacciones')
-          .select('cuenta_id, fecha, total')
+          .select('fecha, total')
           .eq('user_id', userId)
+          .eq('cuenta_id', Number(idTarjeta))
           .eq('tipo', 'gasto')
-          .in('cuenta_id', accountIds)
-          .gte('fecha', fechaInicio)
-          .lte('fecha', fechaFin);
+          .gt('fecha', cortesValidos.anteriorInicio)
+          .lte('fecha', cortesValidos.corteActual);
         if (error) throw error;
         if (!isMounted) return;
 
-        const montos: Record<string, number> = {};
-        for (const account of tarjetas) {
-          const ciclo = ciclos.get(account.id);
-          if (!ciclo) continue;
-          montos[account.id] = 0;
-        }
+        const montos = { anterior: 0, actual: 0 };
         for (const row of data ?? []) {
-          const cuentaId =
-            typeof row.cuenta_id === 'number' ||
-            typeof row.cuenta_id === 'string'
-              ? String(row.cuenta_id)
-              : null;
           const fecha =
             typeof row.fecha === 'string' ? row.fecha.slice(0, 10) : null;
           const monto = numeroDesdeDato(row.total);
-          const ciclo = cuentaId ? ciclos.get(cuentaId) : null;
-          if (
-            !cuentaId ||
-            !fecha ||
-            monto === null ||
-            !ciclo ||
-            fecha <= ciclo.inicio ||
-            fecha > ciclo.fin
-          ) {
-            continue;
+          if (!fecha || monto === null) continue;
+          if (fecha <= cortesValidos.corteAnterior) {
+            montos.anterior += monto;
+          } else {
+            montos.actual += monto;
           }
-          montos[cuentaId] = (montos[cuentaId] ?? 0) + monto;
         }
-        setFacturacionTarjetas(
-          Object.fromEntries(
-            tarjetas.flatMap((account) => {
-              const ciclo = ciclos.get(account.id);
-              return ciclo
-                ? [[
-                    account.id,
-                    { ...ciclo, monto: montos[account.id] ?? 0 },
-                  ]]
-                : [];
-            })
-          )
-        );
-      } catch (error: unknown) {
+        setCreditInvoiceComparison(montos);
+      } catch (loadError: unknown) {
         if (isMounted) {
-          setFacturacionTarjetas({});
-          setFacturacionError(
+          setCreditInvoiceComparisonError(
             `No se pudo calcular lo facturado: ${
-              error instanceof Error ? error.message : 'Error desconocido'
+              loadError instanceof Error
+                ? loadError.message
+                : 'Error desconocido'
             }`
           );
         }
       } finally {
-        if (isMounted) setFacturacionLoading(false);
+        if (isMounted) setCreditInvoiceComparisonLoading(false);
       }
     }
 
-    void loadFacturacion();
+    void loadFacturacionComparada();
     return () => {
       isMounted = false;
     };
-  }, [user?.id, accounts, accountsLoading, pulsoDatos, accountsReload]);
+  }, [user?.id, creditCardDetails?.id, creditInvoiceCuts, accountsReload]);
 
   useEffect(() => {
     const userId = user?.id;
@@ -3363,7 +3361,14 @@ export default function AccountScreen() {
                     >
                       <TouchableOpacity
                         accessibilityRole="button"
-                        onPress={() => setCreditCardDetails(account)}
+                        onPress={() => {
+                          setCreditCardDetails(account);
+                          setCreditInvoiceCuts(
+                            cortesFacturacionIniciales(account)
+                          );
+                          setCreditInvoiceComparison(null);
+                          setCreditInvoiceComparisonError('');
+                        }}
                         style={styles.creditDetailButton}
                       >
                         <Text style={styles.creditDetailText}>Detalles</Text>
@@ -3450,12 +3455,16 @@ export default function AccountScreen() {
         >
           <TouchableOpacity activeOpacity={1} onPress={() => {}}>
             <View
-              style={styles.modalCard}
+              style={[styles.modalCard, styles.creditDetailsModal]}
               lightColor="#ffffff"
               darkColor="#1f2937"
             >
-              {creditCardDetails ? (
-                <>
+              <ScrollView
+                style={styles.creditDetailsScroll}
+                contentContainerStyle={styles.creditDetailsContent}
+              >
+                {creditCardDetails ? (
+                  <>
                   <Text style={styles.modalTitle}>
                     {creditCardDetails.banco
                       ? `Crédito · ${creditCardDetails.banco}`
@@ -3529,74 +3538,183 @@ export default function AccountScreen() {
                     lightColor="transparent"
                     darkColor="transparent"
                   >
-                    <Text style={styles.creditDetailLabel}>Facturación actual</Text>
-                    {creditCardDetails.diaCorte === null ? (
-                      <Text style={styles.creditDetailValue}>
-                        Configura el día de corte
-                      </Text>
-                    ) : facturacionLoading ? (
-                      <Text style={styles.creditDetailValue}>
-                        Calculando...
-                      </Text>
-                    ) : facturacionError ? (
-                      <TouchableOpacity
-                        accessibilityRole="button"
-                        onPress={() =>
-                          setAccountsReload((reload) => reload + 1)
-                        }
-                      >
-                        <Text style={styles.creditDetailText}>Reintentar</Text>
-                      </TouchableOpacity>
-                    ) : facturacionTarjetas[creditCardDetails.id] ? (
-                      <Text style={styles.creditDetailValue}>
-                        {formatChileanPesos(
-                          facturacionTarjetas[creditCardDetails.id].monto
-                        )}
-                      </Text>
-                    ) : (
-                      <Text style={styles.creditDetailValue}>
-                        No disponible
-                      </Text>
-                    )}
+                    <Text style={styles.creditDetailLabel}>
+                      Facturado ciclo anterior
+                    </Text>
+                    <Text style={styles.creditDetailValue}>
+                      {creditInvoiceComparisonLoading
+                        ? 'Calculando...'
+                        : creditInvoiceComparison
+                          ? formatChileanPesos(
+                              creditInvoiceComparison.anterior
+                            )
+                          : '—'}
+                    </Text>
                   </View>
-                  {creditCardDetails.diaCorte !== null &&
-                  facturacionTarjetas[creditCardDetails.id] &&
-                  !facturacionLoading &&
-                  !facturacionError ? (
+                  {creditInvoiceCuts && creditInvoiceComparison ? (
                     <Text
-                      style={[styles.accountSubtitle, styles.creditDetailPeriod]}
+                      style={styles.creditDetailPeriod}
                       lightColor="#6b7280"
                       darkColor="#9ca3af"
                     >
-                      Período{' '}
-                      {fechaCorta(facturacionTarjetas[creditCardDetails.id].inicio)}–
-                      {fechaCorta(facturacionTarjetas[creditCardDetails.id].fin)}
+                      {fechaCorta(creditInvoiceCuts.anteriorInicio)}–
+                      {fechaCorta(creditInvoiceCuts.corteAnterior)}
                     </Text>
                   ) : null}
-                  {facturacionError ? (
+                  <View
+                    style={styles.creditDetailRow}
+                    lightColor="transparent"
+                    darkColor="transparent"
+                  >
+                    <Text style={styles.creditDetailLabel}>
+                      Facturado actual
+                    </Text>
+                    <Text style={styles.creditDetailValue}>
+                      {creditInvoiceComparisonLoading
+                        ? 'Calculando...'
+                        : creditInvoiceComparison
+                          ? formatChileanPesos(creditInvoiceComparison.actual)
+                          : '—'}
+                    </Text>
+                  </View>
+                  {creditInvoiceCuts && creditInvoiceComparison ? (
+                    <Text
+                      style={styles.creditDetailPeriod}
+                      lightColor="#6b7280"
+                      darkColor="#9ca3af"
+                    >
+                      {fechaCorta(creditInvoiceCuts.corteAnterior)}–
+                      {fechaCorta(creditInvoiceCuts.corteActual)}
+                    </Text>
+                  ) : null}
+                  {creditInvoiceCuts ? (
+                    <View
+                      style={styles.creditCutoffEditor}
+                      lightColor="transparent"
+                      darkColor="transparent"
+                    >
+                      <Text style={styles.creditDetailLabel}>
+                        Ajustar fechas de corte (solo para estos cálculos)
+                      </Text>
+                      <Text style={styles.creditCutoffLabel}>
+                        Inicio del ciclo anterior
+                      </Text>
+                      <SelectorFecha
+                        valor={creditInvoiceCuts.anteriorInicio}
+                        alCambiar={(valor) =>
+                          setCreditInvoiceCuts((actual) =>
+                            actual
+                              ? { ...actual, anteriorInicio: valor }
+                              : actual
+                          )
+                        }
+                        contenedorEstilo={[
+                          styles.creditCutoffField,
+                          {
+                            backgroundColor:
+                              colorScheme === 'dark' ? '#111827' : '#ffffff',
+                          },
+                        ]}
+                        textoEstilo={[
+                          styles.creditCutoffText,
+                          {
+                            color:
+                              colorScheme === 'dark' ? '#f9fafb' : '#111827',
+                          },
+                        ]}
+                        accesibilidadLabel="Fecha de corte inicial del ciclo anterior"
+                      />
+                      <Text style={styles.creditCutoffLabel}>
+                        Corte entre ciclo anterior y actual
+                      </Text>
+                      <SelectorFecha
+                        valor={creditInvoiceCuts.corteAnterior}
+                        alCambiar={(valor) =>
+                          setCreditInvoiceCuts((actual) =>
+                            actual
+                              ? { ...actual, corteAnterior: valor }
+                              : actual
+                          )
+                        }
+                        contenedorEstilo={[
+                          styles.creditCutoffField,
+                          {
+                            backgroundColor:
+                              colorScheme === 'dark' ? '#111827' : '#ffffff',
+                          },
+                        ]}
+                        textoEstilo={[
+                          styles.creditCutoffText,
+                          {
+                            color:
+                              colorScheme === 'dark' ? '#f9fafb' : '#111827',
+                          },
+                        ]}
+                        accesibilidadLabel="Fecha del corte entre ciclos"
+                      />
+                      <Text style={styles.creditCutoffLabel}>
+                        Corte actual
+                      </Text>
+                      <SelectorFecha
+                        valor={creditInvoiceCuts.corteActual}
+                        alCambiar={(valor) =>
+                          setCreditInvoiceCuts((actual) =>
+                            actual
+                              ? { ...actual, corteActual: valor }
+                              : actual
+                          )
+                        }
+                        contenedorEstilo={[
+                          styles.creditCutoffField,
+                          {
+                            backgroundColor:
+                              colorScheme === 'dark' ? '#111827' : '#ffffff',
+                          },
+                        ]}
+                        textoEstilo={[
+                          styles.creditCutoffText,
+                          {
+                            color:
+                              colorScheme === 'dark' ? '#f9fafb' : '#111827',
+                          },
+                        ]}
+                        accesibilidadLabel="Fecha de corte actual"
+                      />
+                    </View>
+                  ) : (
+                    <Text
+                      style={styles.creditDetailLabel}
+                      lightColor="#6b7280"
+                      darkColor="#9ca3af"
+                    >
+                      Configura el día de corte para calcular la facturación.
+                    </Text>
+                  )}
+                  {creditInvoiceComparisonError ? (
                     <Text
                       style={styles.errorInline}
                       lightColor="#b91c1c"
                       darkColor="#fca5a5"
                     >
-                      {facturacionError}
+                      {creditInvoiceComparisonError}
                     </Text>
                   ) : null}
-                  <View
-                    style={styles.nameActions}
-                    lightColor="transparent"
-                    darkColor="transparent"
-                  >
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      onPress={() => setCreditCardDetails(null)}
-                      style={styles.cancelButton}
+                    <View
+                      style={styles.nameActions}
+                      lightColor="transparent"
+                      darkColor="transparent"
                     >
-                      <Text style={styles.cancelText}>Cerrar</Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              ) : null}
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        onPress={() => setCreditCardDetails(null)}
+                        style={styles.cancelButton}
+                      >
+                        <Text style={styles.cancelText}>Cerrar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>
+                ) : null}
+              </ScrollView>
             </View>
           </TouchableOpacity>
         </TouchableOpacity>
