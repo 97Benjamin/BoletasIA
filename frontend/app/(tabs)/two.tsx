@@ -34,6 +34,7 @@ import { confirmar } from '@/src/utils/confirmar';
 import { formatChileanPesos } from '@/src/utils/currency';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
 import { esCategoriaIngreso } from '@/src/utils/categorias';
+import { montoMovimientoReal } from '@/src/utils/movimientos-reales';
 import { styles } from '@/src/styles/two';
 
 type DatabaseRow = Record<string, unknown>;
@@ -402,6 +403,13 @@ export default function TransactionsScreen() {
     fecha: t.date,
     tipo: t.type,
     total: t.total,
+    categoria: t.category,
+    subcategoria: t.subcategory,
+    items: t.items.map((item) => ({
+      monto: item.price,
+      categoria: item.category,
+      subcategoria: item.subcategory,
+    })),
     cuentaId: t.accountId,
     comercio: t.merchant,
     esDesembolsoCredito: t.creditoConsumoId !== null,
@@ -579,7 +587,17 @@ export default function TransactionsScreen() {
       if (tipo === 'transferencia') {
         suma.transferencia += t.total ?? 0;
       } else if (tipo && t.creditoConsumoId === null) {
-        suma[tipo] += t.total ?? 0;
+        suma[tipo] += montoMovimientoReal(
+          tipo,
+          t.total,
+          t.category,
+          t.subcategory,
+          t.items.map((item) => ({
+            monto: item.price,
+            categoria: item.category,
+            subcategoria: item.subcategory,
+          }))
+        );
       }
       return suma;
     },

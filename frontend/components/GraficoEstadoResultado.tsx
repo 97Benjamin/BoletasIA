@@ -12,11 +12,20 @@ import {
 import Svg, { Circle, Line, Polyline, Text as SvgText } from 'react-native-svg';
 
 import { formatChileanPesos } from '@/src/utils/currency';
+import { montoMovimientoReal } from '@/src/utils/movimientos-reales';
 
 export type MovimientoGrafico = {
   fecha: string | null;
   tipo: string | null;
   total: number | null;
+  categoria?: string | null;
+  subcategoria?: string | null;
+  items?: Array<{
+    monto: number | null;
+    categoria?: string | null;
+    subcategoria: string | null;
+    etiquetas?: string[];
+  }>;
   cuentaId: string | null;
   comercio: string | null;
   esDesembolsoCredito?: boolean;
@@ -170,7 +179,13 @@ export default function GraficoEstadoResultado({
         if (m.cuentaId === null || !cuentasIncluidas.has(m.cuentaId)) return;
         monto = m.tipo === 'ingreso' ? m.total : m.tipo === 'gasto' ? -m.total : 0;
       } else if (m.tipo === (modo === 'ingresos' ? 'ingreso' : 'gasto')) {
-        monto = m.total;
+        monto = montoMovimientoReal(
+          m.tipo,
+          m.total,
+          m.categoria ?? null,
+          m.subcategoria ?? null,
+          m.items ?? []
+        );
       }
       if (!monto) return;
       const dia = m.fecha.slice(0, 10);

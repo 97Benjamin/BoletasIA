@@ -20,6 +20,10 @@ import { cicloFacturacionActual } from '@/src/utils/facturacion-tarjeta';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
 import { esCategoriaIngreso } from '@/src/utils/categorias';
+import {
+  esSubcategoriaPrestamos,
+  montoGastoSinPrestamos,
+} from '@/src/utils/movimientos-reales';
 
 type AccountRow = {
   id: string;
@@ -81,7 +85,9 @@ type TrxItem = {
   id: number;
   precio: number;
   categoriaId: number | null;
+  categoriaNombre: string | null;
   subcategoriaId: number | null;
+  subcategoriaNombre: string | null;
   etiquetaIds: number[];
 };
 type TrxMes = {
@@ -90,6 +96,7 @@ type TrxMes = {
   total: number;
   categoriaId: number | null;
   subcategoriaId: number | null;
+  subcategoriaNombre: string | null;
   etiquetaIds: number[];
   comercioNombre: string | null;
   cuentaId: number | null;
@@ -289,6 +296,7 @@ function trxCumpleReglas(trx: TrxMes, reglas: PresupuestoRegla[]) {
 }
 
 function itemCumpleReglas(item: TrxItem, reglas: PresupuestoRegla[]) {
+  if (esSubcategoriaPrestamos(item.subcategoriaNombre)) return false;
   return reglas.some((regla) => {
     if (regla.tipo === 'categoria') {
       return item.categoriaId === regla.refId;
@@ -306,7 +314,18 @@ function itemCumpleReglas(item: TrxItem, reglas: PresupuestoRegla[]) {
 // - Si no, se suman solo los precios de los artículos que calzan, para no
 //   atribuir al presupuesto artículos de otras categorías.
 function montoEnPresupuesto(trx: TrxMes, reglas: PresupuestoRegla[]) {
-  if (trxCumpleReglas(trx, reglas)) return trx.total;
+  if (esSubcategoriaPrestamos(trx.subcategoriaNombre)) return 0;
+  if (trxCumpleReglas(trx, reglas)) {
+    return montoGastoSinPrestamos(
+      trx.total,
+      trx.subcategoriaNombre,
+      trx.items.map((item) => ({
+        monto: item.precio,
+        categoria: item.categoriaNombre,
+        subcategoria: item.subcategoriaNombre,
+      }))
+    );
+  }
   return trx.items.reduce(
     (suma, item) => (itemCumpleReglas(item, reglas) ? suma + item.precio : suma),
     0
@@ -1082,6 +1101,15 @@ export default function AccountScreen() {
               ]
             : []
       );
+      const categoriasPorId = new Map(
+        catOptionsCargadas.map((categoria) => [categoria.id, categoria.nombre])
+      );
+      const subcategoriasPorId = new Map(
+        subOptionsCargadas.map((subcategoria) => [
+          subcategoria.id,
+          subcategoria.nombre,
+        ])
+      );
 
       // Gastos del mes (total llega como string desde PostgREST si es numeric)
       const transTemp = (trxResult.data ?? []).flatMap((row) => {
@@ -1224,6 +1252,14 @@ export default function AccountScreen() {
             typeof row?.subcategoria_id === 'number'
               ? row.subcategoria_id
               : null,
+          categoriaNombre:
+            typeof row?.categoria_id === 'number'
+              ? categoriasPorId.get(row.categoria_id) ?? null
+              : null,
+          subcategoriaNombre:
+            typeof row?.subcategoria_id === 'number'
+              ? subcategoriasPorId.get(row.subcategoria_id) ?? null
+              : null,
           etiquetaIds: etiquetasPorItem.get(id) ?? [],
         });
         itemsPorTrx.set(transaccionId, lista);
@@ -1240,6 +1276,10 @@ export default function AccountScreen() {
         total: trx.total,
         categoriaId: trx.categoriaId,
         subcategoriaId: trx.subcategoriaId,
+        subcategoriaNombre:
+          trx.subcategoriaId === null
+            ? null
+            : subcategoriasPorId.get(trx.subcategoriaId) ?? null,
         etiquetaIds: etiquetasPorTrx.get(trx.id) ?? [],
         comercioNombre:
           trx.comercioId !== null ? comerciosMap[trx.comercioId] ?? null : null,

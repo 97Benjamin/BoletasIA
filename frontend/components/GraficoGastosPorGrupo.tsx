@@ -4,6 +4,7 @@ import { Pressable, Text, TouchableOpacity, View } from 'react-native';
 
 import { indicesTransferencias, type MovimientoGrafico } from '@/components/GraficoEstadoResultado';
 import { formatChileanPesos } from '@/src/utils/currency';
+import { esSubcategoriaPrestamos } from '@/src/utils/movimientos-reales';
 
 export type ItemDesglose = {
   monto: number | null;
@@ -72,9 +73,32 @@ export default function GraficoGastosPorGrupo({ movimientos, colorScheme, onSele
 
   const gastos = useMemo(() => {
     const transferencias = indicesTransferencias(movimientos);
-    return movimientos.filter(
-      (m, i) => m.tipo === 'gasto' && !!m.fecha && m.total !== null && !transferencias.has(i)
-    );
+    return movimientos.filter((m, i) => {
+      if (
+        m.tipo !== 'gasto' ||
+        !m.fecha ||
+        m.total === null ||
+        transferencias.has(i) ||
+        esSubcategoriaPrestamos(m.subcategoria)
+      ) {
+        return false;
+      }
+      const items = m.items ?? [];
+      const sumaItems = items.reduce((suma, item) => suma + (item.monto ?? 0), 0);
+      return (
+        sumaItems <= 0 ||
+        items.some(
+          (item) =>
+            item.monto !== null &&
+            item.monto > 0 &&
+            !esSubcategoriaPrestamos(
+              item.categoria
+                ? item.subcategoria
+                : item.subcategoria ?? m.subcategoria
+            )
+        )
+      );
+    });
   }, [movimientos]);
 
   const mesMinimo = useMemo(() => {
@@ -97,26 +121,27 @@ export default function GraficoGastosPorGrupo({ movimientos, colorScheme, onSele
 
     gastos.forEach((m, id) => {
       if (m.fecha?.slice(0, 7) !== claveMes || m.total === null) return;
-      total += m.total;
       const sumaItems = m.items.reduce((s, it) => s + (it.monto ?? 0), 0);
-      const partes =
+      const partesSinPrestamos = (
         sumaItems > 0
           ? m.items.map((it) => ({
               monto: ((it.monto ?? 0) * (m.total ?? 0)) / sumaItems,
               categoria: it.categoria ?? m.categoria,
               subcategoria: it.categoria ? it.subcategoria : it.subcategoria ?? m.subcategoria,
-              etiquetas: it.etiquetas.length ? it.etiquetas : m.etiquetas,
+              etiquetas: it.etiquetas?.length ? it.etiquetas : m.etiquetas,
             }))
-          : [{ monto: m.total, categoria: m.categoria, subcategoria: m.subcategoria, etiquetas: m.etiquetas }];
+          : [{ monto: m.total, categoria: m.categoria, subcategoria: m.subcategoria, etiquetas: m.etiquetas }]
+      ).filter((parte) => !esSubcategoriaPrestamos(parte.subcategoria));
+      total += partesSinPrestamos.reduce((suma, parte) => suma + parte.monto, 0);
 
-      for (const p of partes) {
+      for (const p of partesSinPrestamos) {
         if (!p.monto) continue;
         if (agrupacion === 'categoria') {
           sumar(p.categoria ?? '', p.categoria ?? 'Sin categoría', null, p.monto, id);
         } else if (agrupacion === 'subcategoria') {
           const nombre = p.subcategoria ?? 'Sin subcategoría';
           sumar(`${p.categoria ?? ''}|${p.subcategoria ?? ''}`, nombre, p.categoria, p.monto, id);
-        } else if (p.etiquetas.length) {
+        } else if (p.etiquetas?.length) {
           for (const etiqueta of p.etiquetas) sumar(etiqueta, etiqueta, null, p.monto, id);
         } else {
           sumar('', 'Sin etiqueta', null, p.monto, id);

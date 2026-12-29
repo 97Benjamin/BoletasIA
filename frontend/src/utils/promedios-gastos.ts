@@ -3,6 +3,7 @@ import {
   type MovimientoGrafico,
 } from '@/components/GraficoEstadoResultado';
 import type { MovimientoDesglose } from '@/components/GraficoGastosPorGrupo';
+import { esSubcategoriaPrestamos } from '@/src/utils/movimientos-reales';
 
 export type AgrupacionGastos = 'categoria' | 'subcategoria' | 'etiqueta';
 export type PeriodicidadGastos = 'diario' | 'semanal' | 'mensual';
@@ -93,7 +94,8 @@ export function calcularPromediosGastos(
       movimiento.total === null ||
       movimiento.total <= 0 ||
       movimiento.fecha.slice(0, 10) > hoyIso ||
-      transferencias.has(indice)
+      transferencias.has(indice) ||
+      esSubcategoriaPrestamos(movimiento.subcategoria)
     ) {
       return;
     }
@@ -103,7 +105,7 @@ export function calcularPromediosGastos(
       (suma, item) => suma + (item.monto ?? 0),
       0
     );
-    const partes =
+    const partesSinPrestamos = (
       sumaArticulos > 0
         ? movimiento.items.map((item) => ({
             monto: ((item.monto ?? 0) * movimiento.total!) / sumaArticulos,
@@ -111,7 +113,7 @@ export function calcularPromediosGastos(
             subcategoria: item.categoria
               ? item.subcategoria
               : item.subcategoria ?? movimiento.subcategoria,
-            etiquetas: item.etiquetas.length
+            etiquetas: item.etiquetas?.length
               ? item.etiquetas
               : movimiento.etiquetas,
           }))
@@ -122,9 +124,10 @@ export function calcularPromediosGastos(
               subcategoria: movimiento.subcategoria,
               etiquetas: movimiento.etiquetas,
             },
-          ];
+          ]
+    ).filter((parte) => !esSubcategoriaPrestamos(parte.subcategoria));
 
-    for (const parte of partes) {
+    for (const parte of partesSinPrestamos) {
       if (parte.monto === null || parte.monto <= 0) continue;
       if (agrupacion === 'categoria') {
         sumar(
@@ -142,7 +145,7 @@ export function calcularPromediosGastos(
           parte.monto,
           periodo
         );
-      } else if (parte.etiquetas.length > 0) {
+      } else if (parte.etiquetas?.length) {
         for (const etiqueta of parte.etiquetas) {
           sumar(etiqueta, etiqueta, null, parte.monto, periodo);
         }
