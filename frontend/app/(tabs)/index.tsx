@@ -20,6 +20,7 @@ import { formatChileanPesos } from '@/src/utils/currency';
 import {
   cicloFacturacionActual,
   fechaEnPeriodoFacturacion,
+  inicioCicloAnteriorDesdeCorte,
   periodoFacturacionDeMes,
 } from '@/src/utils/facturacion-tarjeta';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
@@ -245,6 +246,11 @@ function fechaCorta(iso: string) {
     month: 'short',
     year: 'numeric',
   });
+}
+
+function fechaCampoCorte(iso: string) {
+  const [anio, mes, dia] = iso.split('-');
+  return `${dia}-${mes}-${anio}`;
 }
 
 function cortesFacturacionIniciales(account: AccountRow): CortesFacturacionTarjeta | null {
@@ -3611,48 +3617,62 @@ export default function AccountScreen() {
                       darkColor="transparent"
                     >
                       <Text style={styles.creditDetailLabel}>
-                        Ajustar fechas de corte (solo para estos cálculos)
+                        Ajustar fecha de corte (solo para estos cálculos)
                       </Text>
                       <Text style={styles.creditCutoffLabel}>
-                        Inicio del ciclo anterior
+                        Inicio del ciclo anterior (calculado)
                       </Text>
-                      <SelectorFecha
-                        valor={creditInvoiceCuts.anteriorInicio}
-                        alCambiar={(valor) =>
-                          setCreditInvoiceCuts((actual) =>
-                            actual
-                              ? { ...actual, anteriorInicio: valor }
-                              : actual
-                          )
-                        }
-                        contenedorEstilo={[
+                      <View
+                        style={[
                           styles.creditCutoffField,
                           {
                             backgroundColor:
                               colorScheme === 'dark' ? '#111827' : '#ffffff',
                           },
                         ]}
-                        textoEstilo={[
-                          styles.creditCutoffText,
-                          {
-                            color:
-                              colorScheme === 'dark' ? '#f9fafb' : '#111827',
-                          },
-                        ]}
-                        accesibilidadLabel="Fecha de corte inicial del ciclo anterior"
-                      />
+                        lightColor="#ffffff"
+                        darkColor="#111827"
+                      >
+                        <Text
+                          style={[
+                            styles.creditCutoffText,
+                            {
+                              color:
+                                colorScheme === 'dark' ? '#f9fafb' : '#111827',
+                            },
+                          ]}
+                        >
+                          {fechaCampoCorte(creditInvoiceCuts.anteriorInicio)}
+                        </Text>
+                      </View>
                       <Text style={styles.creditCutoffLabel}>
                         Corte entre ciclo anterior y actual
                       </Text>
                       <SelectorFecha
                         valor={creditInvoiceCuts.corteAnterior}
-                        alCambiar={(valor) =>
+                        alCambiar={(valor) => {
+                          const diaCorte = creditCardDetails?.diaCorte;
+                          if (diaCorte === null || diaCorte === undefined) {
+                            return;
+                          }
+                          const anteriorInicio =
+                            inicioCicloAnteriorDesdeCorte(valor, diaCorte);
+                          if (!anteriorInicio) {
+                            setCreditInvoiceComparisonError(
+                              'No se pudo calcular el inicio del ciclo anterior.'
+                            );
+                            return;
+                          }
                           setCreditInvoiceCuts((actual) =>
                             actual
-                              ? { ...actual, corteAnterior: valor }
+                              ? {
+                                  ...actual,
+                                  anteriorInicio,
+                                  corteAnterior: valor,
+                                }
                               : actual
-                          )
-                        }
+                          );
+                        }}
                         contenedorEstilo={[
                           styles.creditCutoffField,
                           {
@@ -3669,34 +3689,48 @@ export default function AccountScreen() {
                         ]}
                         accesibilidadLabel="Fecha del corte entre ciclos"
                       />
-                      <Text style={styles.creditCutoffLabel}>
-                        Corte actual
+                      <Text
+                        style={styles.creditDetailPeriod}
+                        lightColor="#6b7280"
+                        darkColor="#9ca3af"
+                      >
+                        Los gastos del día de corte se asignan al ciclo que
+                        comienza en esa fecha.
                       </Text>
-                      <SelectorFecha
-                        valor={creditInvoiceCuts.corteActual}
-                        alCambiar={(valor) =>
-                          setCreditInvoiceCuts((actual) =>
-                            actual
-                              ? { ...actual, corteActual: valor }
-                              : actual
-                          )
-                        }
-                        contenedorEstilo={[
+                      <Text style={styles.creditCutoffLabel}>
+                        Próximo corte estimado
+                      </Text>
+                      <View
+                        style={[
                           styles.creditCutoffField,
                           {
                             backgroundColor:
                               colorScheme === 'dark' ? '#111827' : '#ffffff',
                           },
                         ]}
-                        textoEstilo={[
-                          styles.creditCutoffText,
-                          {
-                            color:
-                              colorScheme === 'dark' ? '#f9fafb' : '#111827',
-                          },
-                        ]}
-                        accesibilidadLabel="Fecha de corte actual"
-                      />
+                        lightColor="#ffffff"
+                        darkColor="#111827"
+                      >
+                        <Text
+                          style={[
+                            styles.creditCutoffText,
+                            {
+                              color:
+                                colorScheme === 'dark' ? '#f9fafb' : '#111827',
+                            },
+                          ]}
+                        >
+                          {fechaCampoCorte(creditInvoiceCuts.corteActual)}
+                        </Text>
+                      </View>
+                      <Text
+                        style={styles.creditDetailPeriod}
+                        lightColor="#6b7280"
+                        darkColor="#9ca3af"
+                      >
+                        Según el día de corte configurado, ajustado al lunes si
+                        cae fin de semana.
+                      </Text>
                     </View>
                   ) : (
                     <Text

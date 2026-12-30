@@ -47,6 +47,56 @@ export function periodoFacturacionDeMes(
   };
 }
 
+export function inicioCicloAnteriorDesdeCorte(
+  corteIntermedio: string,
+  diaCorte: number
+) {
+  const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(corteIntermedio);
+  if (
+    !partes ||
+    !Number.isInteger(diaCorte) ||
+    diaCorte < 1 ||
+    diaCorte > 31
+  ) {
+    return null;
+  }
+
+  const anio = Number(partes[1]);
+  const mes = Number(partes[2]);
+  const dia = Number(partes[3]);
+  const fechaElegida = new Date(anio, mes - 1, dia);
+  if (
+    fechaElegida.getFullYear() !== anio ||
+    fechaElegida.getMonth() !== mes - 1 ||
+    fechaElegida.getDate() !== dia
+  ) {
+    return null;
+  }
+
+  const fechaElegidaUtc = Date.UTC(anio, mes - 1, dia);
+  let mejorInicio: string | null = null;
+  let menorDistancia = Number.POSITIVE_INFINITY;
+  for (let desplazamiento = -2; desplazamiento <= 1; desplazamiento += 1) {
+    const mesBusqueda = new Date(anio, mes - 1 + desplazamiento, 1);
+    const periodo = periodoFacturacionDeMes(
+      mesBusqueda.getFullYear(),
+      mesBusqueda.getMonth(),
+      diaCorte
+    );
+    if (periodo.inicio >= corteIntermedio) continue;
+
+    const [anioFin, mesFin, diaFin] = periodo.fin.split('-').map(Number);
+    const fechaFinUtc = Date.UTC(anioFin, mesFin - 1, diaFin);
+    const distancia = Math.abs(fechaFinUtc - fechaElegidaUtc);
+    if (distancia < menorDistancia) {
+      menorDistancia = distancia;
+      mejorInicio = periodo.inicio;
+    }
+  }
+
+  return mejorInicio;
+}
+
 export function cicloFacturacionActual(
   diaCorte: number,
   hoy = new Date()
