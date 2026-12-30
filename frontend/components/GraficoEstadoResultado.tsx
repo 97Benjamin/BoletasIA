@@ -173,18 +173,20 @@ export default function GraficoEstadoResultado({
         m.total === null ||
         transferencias.has(i)
       ) return;
-      if (m.esDesembolsoCredito) return;
+      if (m.esDesembolsoCredito && modo !== 'resultado') return;
       let monto = 0;
       if (modo === 'resultado') {
         if (m.cuentaId === null || !cuentasIncluidas.has(m.cuentaId)) return;
         if (m.tipo !== 'ingreso' && m.tipo !== 'gasto') return;
-        const montoReal = montoMovimientoReal(
-          m.tipo,
-          m.total,
-          m.categoria ?? null,
-          m.subcategoria ?? null,
-          m.items ?? []
-        );
+        const montoReal = m.esDesembolsoCredito
+          ? m.total
+          : montoMovimientoReal(
+              m.tipo,
+              m.total,
+              m.categoria ?? null,
+              m.subcategoria ?? null,
+              m.items ?? []
+            );
         monto = m.tipo === 'ingreso' ? montoReal : -montoReal;
       } else if (m.tipo === (modo === 'ingresos' ? 'ingreso' : 'gasto')) {
         monto = montoMovimientoReal(
