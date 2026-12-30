@@ -50,11 +50,7 @@ type Props = {
   modo?: ModoGrafico;
 };
 
-// Las transferencias se guardan como un par gasto+ingreso (ver ingresos-gastos.tsx) con
-// comercio "Transferencia …", "Pago Tarjeta · …" o "Avance Tarjeta · …" (pasado por
-// titleCase). No son ingresos ni gastos reales, así que ningún gráfico las cuenta.
-const PREFIJOS_TRANSFERENCIA = ['transferencia', 'pago tarjeta', 'avance tarjeta'];
-
+// Las transferencias se identifican por su tipo o por el par gasto/ingreso.
 export function indicesTransferencias(movimientos: MovimientoGrafico[]) {
   const indices = new Set<number>();
   const pares = new Map<string, { gastos: number[]; ingresos: number[] }>();
@@ -65,11 +61,7 @@ export function indicesTransferencias(movimientos: MovimientoGrafico[]) {
       return;
     }
     const comercio = (m.comercio ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-    if (PREFIJOS_TRANSFERENCIA.some((p) => comercio.startsWith(p))) {
-      indices.add(i);
-      return;
-    }
-    // Respaldo: gasto e ingreso del mismo comercio, día y monto en cuentas distintas.
+    // Solo se infieren transferencias cuando existe el par gasto/ingreso.
     if (!comercio || !m.fecha || m.total === null) return;
     const clave = `${m.fecha.slice(0, 10)}|${m.total}|${comercio}`;
     const grupo = pares.get(clave) ?? { gastos: [], ingresos: [] };
@@ -168,11 +160,7 @@ export default function GraficoEstadoResultado({
     const transferencias = indicesTransferencias(movimientos);
     const mapa = new Map<string, number>();
     movimientos.forEach((m, i) => {
-      if (
-        !m.fecha ||
-        m.total === null ||
-        transferencias.has(i)
-      ) return;
+      if (!m.fecha || m.total === null || transferencias.has(i)) return;
       if (m.esDesembolsoCredito && modo !== 'resultado') return;
       let monto = 0;
       if (modo === 'resultado') {
