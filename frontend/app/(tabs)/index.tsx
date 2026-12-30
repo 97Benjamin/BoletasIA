@@ -21,7 +21,7 @@ import {
   cicloFacturacionActual,
   fechaEnPeriodoFacturacion,
   inicioCicloAnteriorDesdeCorte,
-  periodoFacturacionDeMes,
+  siguienteCorteProgramadoDesdeCorteReal,
 } from '@/src/utils/facturacion-tarjeta';
 import { formatearMontoEnEntrada, limpiarMontoParaEstado } from '@/src/utils/moneda-formato';
 import { iconoNormalizado, textoEtiqueta } from '@/src/utils/etiqueta';
@@ -42,6 +42,8 @@ type AccountRow = {
   cupo: number | null;
   diaCorte: number | null;
   diaPago: number | null;
+  inicioUltimoCicloReal: string | null;
+  ultimoCorteReal: string | null;
   tasaCrecimiento: number | null;
 };
 
@@ -263,22 +265,61 @@ function cortesFacturacionIniciales(account: AccountRow): CortesFacturacionTarje
     return null;
   }
   const actual = cicloFacturacionActual(account.diaCorte);
-  const [anio, mes] = actual.inicio.slice(0, 7).split('-').map(Number);
-  let anteriorInicio: string | null = null;
-  for (let desplazamiento = -2; desplazamiento <= 0; desplazamiento += 1) {
-    const mesBusqueda = new Date(anio, mes - 1 + desplazamiento, 1);
-    const anterior = periodoFacturacionDeMes(
-      mesBusqueda.getFullYear(),
-      mesBusqueda.getMonth(),
+  const tieneCorteGuardado = account.ultimoCorteReal !== null;
+  const tieneInicioGuardado = account.inicioUltimoCicloReal !== null;
+  if (tieneCorteGuardado !== tieneInicioGuardado) {
+    throw new Error('El ciclo real guardado está incompleto.');
+  }
+  if (
+    account.ultimoCorteReal !== null &&
+    account.inicioUltimoCicloReal !== null
+  ) {
+    let corteAnterior = account.ultimoCorteReal;
+    let anteriorInicio = account.inicioUltimoCicloReal;
+    let corteActual = siguienteCorteProgramadoDesdeCorteReal(
+      corteAnterior,
       account.diaCorte
     );
-    if (anterior.fin === actual.inicio) {
-      anteriorInicio = anterior.inicio;
-      break;
+    if (
+      !anteriorInicio ||
+      !corteActual ||
+      !fechaIsoValida(anteriorInicio) ||
+      !fechaIsoValida(corteAnterior) ||
+      anteriorInicio >= corteAnterior
+    ) {
+      throw new Error('La fecha de último corte real guardada no es válida.');
     }
+
+    let ciclosAvanzados = 0;
+    while (corteActual <= actual.inicio && ciclosAvanzados < 600) {
+      anteriorInicio = corteAnterior;
+      corteAnterior = corteActual;
+      const siguienteCorte = siguienteCorteProgramadoDesdeCorteReal(
+        corteAnterior,
+        account.diaCorte
+      );
+      if (!siguienteCorte || siguienteCorte <= corteAnterior) {
+        throw new Error('No se pudo avanzar al próximo ciclo de facturación.');
+      }
+      corteActual = siguienteCorte;
+      ciclosAvanzados += 1;
+    }
+    if (corteActual <= actual.inicio) {
+      throw new Error('La fecha de último corte real está demasiado atrasada.');
+    }
+    return { anteriorInicio, corteAnterior, corteActual };
   }
+
+  const anteriorInicio = inicioCicloAnteriorDesdeCorte(
+    actual.inicio,
+    account.diaCorte
+  );
+  if (!anteriorInicio) {
+    throw new Error('No se pudo calcular el inicio del ciclo anterior.');
+  }
+
   return {
-    anteriorInicio: anteriorInicio ?? actual.inicio,
+    anteriorInicio,
     corteAnterior: actual.inicio,
     corteActual: actual.fin,
   };
@@ -416,6 +457,7 @@ export default function AccountScreen() {
     useState(false);
   const [creditInvoiceComparisonError, setCreditInvoiceComparisonError] =
     useState('');
+  const [creditInvoiceCutSaving, setCreditInvoiceCutSaving] = useState(false);
   const [profileName, setProfileName] = useState<string | null>(null);
   const [profileError, setProfileError] = useState('');
   const [editingProfile, setEditingProfile] = useState(false);
@@ -616,7 +658,7 @@ export default function AccountScreen() {
       try {
         const { data, error } = await supabase
           .from('cuentas')
-          .select('id, nombre, tipo, banco, saldo_actual, cupo, dia_corte, dia_pago, tasa_crecimiento')
+          .select('id, nombre, tipo, banco, saldo_actual, cupo, dia_corte, dia_pago, ultimo_corte_real, inicio_ultimo_ciclo_real, tasa_crecimiento')
           .eq('user_id', userId);
 
         if (error) {
@@ -650,6 +692,14 @@ export default function AccountScreen() {
                   cupo: leerNumero(account.cupo),
                   diaCorte: leerNumero(account.dia_corte),
                   diaPago: leerNumero(account.dia_pago),
+                  inicioUltimoCicloReal:
+                    typeof account.inicio_ultimo_ciclo_real === 'string'
+                      ? account.inicio_ultimo_ciclo_real
+                      : null,
+                  ultimoCorteReal:
+                    typeof account.ultimo_corte_real === 'string'
+                      ? account.ultimo_corte_real
+                      : null,
                   tasaCrecimiento: leerNumero(account.tasa_crecimiento),
                 },
               ];
@@ -1749,6 +1799,94 @@ export default function AccountScreen() {
           removeError instanceof Error ? removeError.message : 'Error desconocido'
         }`
       );
+    }
+  }
+
+  async function guardarCorteIntermedio(valor: string) {
+    const account = creditCardDetails;
+    const userId = user?.id;
+    if (!account || !userId || !creditInvoiceCuts || creditInvoiceCutSaving) {
+      return;
+    }
+
+    const diaCorte = account.diaCorte;
+    if (diaCorte === null) {
+      setCreditInvoiceComparisonError(
+        'Configura el día de corte de la tarjeta antes de guardar el corte real.'
+      );
+      return;
+    }
+    const anteriorInicio = creditInvoiceCuts.anteriorInicio;
+    const corteActual = siguienteCorteProgramadoDesdeCorteReal(
+      valor,
+      diaCorte
+    );
+    if (
+      !anteriorInicio ||
+      !corteActual ||
+      anteriorInicio >= valor ||
+      valor >= corteActual
+    ) {
+      setCreditInvoiceComparisonError(
+        'No se pudo calcular un ciclo válido para esa fecha de corte.'
+      );
+      return;
+    }
+
+    setCreditInvoiceCutSaving(true);
+    setCreditInvoiceComparisonError('');
+    try {
+      const { data, error } = await supabase
+        .from('cuentas')
+        .update({
+          ultimo_corte_real: valor,
+          inicio_ultimo_ciclo_real: anteriorInicio,
+        })
+        .eq('id', account.id)
+        .eq('user_id', userId)
+        .select('id')
+        .single();
+      if (error) throw error;
+      if (!data) {
+        throw new Error('La base de datos no confirmó el cambio.');
+      }
+
+      setCreditInvoiceCuts({
+        anteriorInicio,
+        corteAnterior: valor,
+        corteActual,
+      });
+      setCreditCardDetails((actual) =>
+        actual?.id === account.id
+          ? {
+              ...actual,
+              ultimoCorteReal: valor,
+              inicioUltimoCicloReal: anteriorInicio,
+            }
+          : actual
+      );
+      setAccounts((actual) =>
+        actual.map((item) =>
+          item.id === account.id
+            ? {
+                ...item,
+                ultimoCorteReal: valor,
+                inicioUltimoCicloReal: anteriorInicio,
+              }
+            : item
+        )
+      );
+      notificarCambio();
+    } catch (saveError: unknown) {
+      setCreditInvoiceComparisonError(
+        `No se pudo guardar el corte real: ${
+          saveError instanceof Error
+            ? saveError.message
+            : 'Error desconocido'
+        }`
+      );
+    } finally {
+      setCreditInvoiceCutSaving(false);
     }
   }
 
@@ -3384,12 +3522,24 @@ export default function AccountScreen() {
                       <TouchableOpacity
                         accessibilityRole="button"
                         onPress={() => {
+                          let cuts: CortesFacturacionTarjeta | null;
+                          try {
+                            cuts = cortesFacturacionIniciales(account);
+                          } catch (loadCutsError: unknown) {
+                            setAccountsError(
+                              `No se pudieron preparar los ciclos de facturación: ${
+                                loadCutsError instanceof Error
+                                  ? loadCutsError.message
+                                  : 'Error desconocido'
+                              }`
+                            );
+                            return;
+                          }
                           setCreditCardDetails(account);
-                          setCreditInvoiceCuts(
-                            cortesFacturacionIniciales(account)
-                          );
+                          setCreditInvoiceCuts(cuts);
                           setCreditInvoiceComparison(null);
                           setCreditInvoiceComparisonError('');
+                          setCreditInvoiceCutSaving(false);
                         }}
                         style={styles.creditDetailButton}
                       >
@@ -3617,7 +3767,7 @@ export default function AccountScreen() {
                       darkColor="transparent"
                     >
                       <Text style={styles.creditDetailLabel}>
-                        Ajustar fecha de corte (solo para estos cálculos)
+                        Último corte real (se sincroniza con tu cuenta)
                       </Text>
                       <Text style={styles.creditCutoffLabel}>
                         Inicio del ciclo anterior (calculado)
@@ -3650,29 +3800,9 @@ export default function AccountScreen() {
                       </Text>
                       <SelectorFecha
                         valor={creditInvoiceCuts.corteAnterior}
-                        alCambiar={(valor) => {
-                          const diaCorte = creditCardDetails?.diaCorte;
-                          if (diaCorte === null || diaCorte === undefined) {
-                            return;
-                          }
-                          const anteriorInicio =
-                            inicioCicloAnteriorDesdeCorte(valor, diaCorte);
-                          if (!anteriorInicio) {
-                            setCreditInvoiceComparisonError(
-                              'No se pudo calcular el inicio del ciclo anterior.'
-                            );
-                            return;
-                          }
-                          setCreditInvoiceCuts((actual) =>
-                            actual
-                              ? {
-                                  ...actual,
-                                  anteriorInicio,
-                                  corteAnterior: valor,
-                                }
-                              : actual
-                          );
-                        }}
+                        alCambiar={(valor) =>
+                          void guardarCorteIntermedio(valor)
+                        }
                         contenedorEstilo={[
                           styles.creditCutoffField,
                           {
@@ -3689,6 +3819,15 @@ export default function AccountScreen() {
                         ]}
                         accesibilidadLabel="Fecha del corte entre ciclos"
                       />
+                      {creditInvoiceCutSaving ? (
+                        <Text
+                          style={styles.creditDetailPeriod}
+                          lightColor="#6b7280"
+                          darkColor="#9ca3af"
+                        >
+                          Guardando corte en tu cuenta...
+                        </Text>
+                      ) : null}
                       <Text
                         style={styles.creditDetailPeriod}
                         lightColor="#6b7280"
@@ -3730,6 +3869,14 @@ export default function AccountScreen() {
                       >
                         Según el día de corte configurado, ajustado al lunes si
                         cae fin de semana.
+                      </Text>
+                      <Text
+                        style={styles.creditDetailPeriod}
+                        lightColor="#6b7280"
+                        darkColor="#9ca3af"
+                      >
+                        Al avanzar el ciclo, el último corte real pasa a ser el
+                        inicio del ciclo anterior.
                       </Text>
                     </View>
                   ) : (

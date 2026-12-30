@@ -47,10 +47,10 @@ export function periodoFacturacionDeMes(
   };
 }
 
-export function inicioCicloAnteriorDesdeCorte(
+function periodoAsociadoAlCorteReal(
   corteIntermedio: string,
   diaCorte: number
-) {
+): PeriodoFacturacionTarjeta | null {
   const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(corteIntermedio);
   if (
     !partes ||
@@ -74,7 +74,7 @@ export function inicioCicloAnteriorDesdeCorte(
   }
 
   const fechaElegidaUtc = Date.UTC(anio, mes - 1, dia);
-  let mejorInicio: string | null = null;
+  let mejorPeriodo: PeriodoFacturacionTarjeta | null = null;
   let menorDistancia = Number.POSITIVE_INFINITY;
   for (let desplazamiento = -2; desplazamiento <= 1; desplazamiento += 1) {
     const mesBusqueda = new Date(anio, mes - 1 + desplazamiento, 1);
@@ -90,11 +90,34 @@ export function inicioCicloAnteriorDesdeCorte(
     const distancia = Math.abs(fechaFinUtc - fechaElegidaUtc);
     if (distancia < menorDistancia) {
       menorDistancia = distancia;
-      mejorInicio = periodo.inicio;
+      mejorPeriodo = periodo;
     }
   }
 
-  return mejorInicio;
+  return mejorPeriodo;
+}
+
+export function inicioCicloAnteriorDesdeCorte(
+  corteIntermedio: string,
+  diaCorte: number
+) {
+  return periodoAsociadoAlCorteReal(corteIntermedio, diaCorte)?.inicio ?? null;
+}
+
+export function siguienteCorteProgramadoDesdeCorteReal(
+  corteReal: string,
+  diaCorte: number
+) {
+  const periodo = periodoAsociadoAlCorteReal(corteReal, diaCorte);
+  if (!periodo) return null;
+
+  const [anio, mes] = periodo.fin.split('-').map(Number);
+  const periodoSiguiente = new Date(anio, mes, 1);
+  return periodoFacturacionDeMes(
+    periodoSiguiente.getFullYear(),
+    periodoSiguiente.getMonth(),
+    diaCorte
+  ).fin;
 }
 
 export function cicloFacturacionActual(
@@ -107,7 +130,7 @@ export function cicloFacturacionActual(
     fechaHoy.getMonth(),
     diaCorte
   );
-  const corteEnMesFuturo = fechaHoy <= corteEsteMes;
+  const corteEnMesFuturo = fechaHoy < corteEsteMes;
   return periodoFacturacionDeMes(
     fechaHoy.getFullYear(),
     fechaHoy.getMonth() + (corteEnMesFuturo ? 0 : 1),
