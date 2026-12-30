@@ -1,7 +1,8 @@
 import { styles } from '@/src/styles/tab-index';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Image, Modal, Platform, ScrollView, TextInput, TouchableOpacity } from 'react-native';
+  ActivityIndicator, Alert, Image, Modal, Platform, ScrollView, TextInput,
+  TouchableOpacity, useWindowDimensions } from 'react-native';
 import type { TextStyle } from 'react-native';
 import type { User } from '@supabase/supabase-js';
 import type { ImagePickerAsset } from 'expo-image-picker';
@@ -386,6 +387,8 @@ function readImageBody(asset: ImagePickerAsset): Promise<Blob | ArrayBuffer> {
 }
 
 export default function AccountScreen() {
+  const { width } = useWindowDimensions();
+  const mostrarEtiquetaDisponible = width >= 600;
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState('');
@@ -3392,10 +3395,11 @@ export default function AccountScreen() {
                         darkColor="transparent"
                       >
                         <Text style={styles.balanceValue}>
-                          Disponible{' '}
                           {disponible === null
-                            ? 'No disponible'
-                            : formatChileanPesos(disponible)}
+                            ? mostrarEtiquetaDisponible
+                              ? 'Disponible · No disponible'
+                              : '—'
+                            : `${mostrarEtiquetaDisponible ? 'Disponible ' : ''}${formatChileanPesos(disponible)}`}
                         </Text>
                         <Text style={[styles.creditoLinea, { color: deudaColor }]}>
                           Deuda{' '}
