@@ -2510,9 +2510,21 @@ export default function TransactionsScreen() {
           activeOpacity={1}
           onPress={() => setEditOpen(false)}
         >
-          <TouchableOpacity activeOpacity={1} onPress={() => {}}>
-            <View style={{ maxHeight: '85%', overflow: 'hidden' }} lightColor="transparent" darkColor="transparent">
-            <ScrollView contentContainerStyle={{ padding: 24, paddingBottom: 36 }} style={{ maxHeight: 600 }} showsVerticalScrollIndicator={false}>
+          <TouchableOpacity
+            activeOpacity={1}
+            onPress={() => {}}
+            style={{ width: '100%', maxWidth: 640 }}
+          >
+            <View
+              style={{ width: '100%', maxHeight: '85%', overflow: 'hidden' }}
+              lightColor="transparent"
+              darkColor="transparent"
+            >
+            <ScrollView
+              contentContainerStyle={{ width: '100%', paddingBottom: 12 }}
+              style={{ width: '100%', maxHeight: 600 }}
+              showsVerticalScrollIndicator={false}
+            >
             <View
               style={[
                 styles.modalCard,
