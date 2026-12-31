@@ -31,6 +31,7 @@ export default function Root({ children }: { children: ReactNode }) {
 
         {/* Set the initial page background; ThemeModeProvider keeps it in sync after hydration. */}
         <style dangerouslySetInnerHTML={{ __html: responsiveBackground }} />
+        <script dangerouslySetInnerHTML={{ __html: initializeTheme }} />
         {/* Add any additional <head> elements that you want globally available on web... */}
       </head>
       <body>{children}</body>
@@ -39,7 +40,49 @@ export default function Root({ children }: { children: ReactNode }) {
 }
 
 const responsiveBackground = `
+html,
 body {
+  min-height: 100%;
   background-color: #fff;
+}
+
+html[data-theme='light'],
+html[data-theme='light'] body {
+  background-color: #fff;
+}
+
+html[data-theme='dark'],
+html[data-theme='dark'] body {
+  background-color: #000;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme]),
+  html:not([data-theme]) body {
+    background-color: #000;
+  }
+}
+`;
+
+const initializeTheme = `
+try {
+  var savedTheme = localStorage.getItem('boletasia-color-scheme');
+  var initialTheme =
+    savedTheme === 'light' || savedTheme === 'dark'
+      ? savedTheme
+      : window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light';
+  document.documentElement.dataset.theme = initialTheme;
+  document.documentElement.style.colorScheme = initialTheme;
+  var themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.setAttribute(
+      'content',
+      initialTheme === 'dark' ? '#0f172a' : '#ffffff'
+    );
+  }
+} catch (error) {
+  console.warn('No se pudo restaurar el tema guardado al iniciar.', error);
 }
 `;
