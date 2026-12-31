@@ -41,6 +41,8 @@ export type CuentaGrafico = {
   banco?: string | null;
   diaCorte?: number | null;
   diaPago?: number | null;
+  inicioUltimoCicloReal?: string | null;
+  ultimoCorteReal?: string | null;
 };
 
 type Props = {

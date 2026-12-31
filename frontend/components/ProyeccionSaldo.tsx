@@ -13,6 +13,7 @@ import {
   fechaEnPeriodoFacturacion,
   fechaPagoDespuesDelCorte,
   periodoFacturacionDeMes,
+  siguienteCorteProgramadoDesdeCorteReal,
 } from '@/src/utils/facturacion-tarjeta';
 
 type Recurrente = {
@@ -118,6 +119,56 @@ function pagosTarjetaEnProyeccion(
       cuenta.diaPago === null ||
       cuenta.diaPago === undefined
     ) {
+      continue;
+    }
+    const inicioCicloReal = cuenta.inicioUltimoCicloReal;
+    const ultimoCorteReal = cuenta.ultimoCorteReal;
+    if ((inicioCicloReal == null) !== (ultimoCorteReal == null)) {
+      throw new Error(
+        `El último ciclo real de facturación de ${cuenta.banco || cuenta.nombre || 'la tarjeta'} está incompleto.`
+      );
+    }
+    if (inicioCicloReal != null && ultimoCorteReal != null) {
+      let inicio = desdeIso(inicioCicloReal);
+      let corte = desdeIso(ultimoCorteReal);
+      if (!inicio || !corte || inicio >= corte || corte > fin) {
+        throw new Error(
+          `El último ciclo real de facturación de ${cuenta.banco || cuenta.nombre || 'la tarjeta'} no es válido.`
+        );
+      }
+      for (let ciclos = 0; ciclos < 600; ciclos += 1) {
+        const fechaPago = fechaPagoDespuesDelCorte(corte, cuenta.diaPago);
+        const fechaPagoIso = fechaIso(fechaPago);
+        if (fechaPagoIso >= hoyIso && fechaPagoIso <= finIso) {
+          pagos.push({
+            cuentaId: cuenta.id,
+            inicio: fechaIso(inicio),
+            fin: fechaIso(corte),
+            fechaPago,
+          });
+        }
+        if (fechaPagoIso > finIso) break;
+
+        const siguienteCorteIso = siguienteCorteProgramadoDesdeCorteReal(
+          fechaIso(corte),
+          cuenta.diaCorte
+        );
+        const siguienteCorte = siguienteCorteIso
+          ? desdeIso(siguienteCorteIso)
+          : null;
+        if (!siguienteCorte || siguienteCorte <= corte) {
+          throw new Error(
+            `No se pudo calcular el siguiente corte de ${cuenta.banco || cuenta.nombre || 'la tarjeta'}.`
+          );
+        }
+        inicio = corte;
+        corte = siguienteCorte;
+        if (ciclos === 599) {
+          throw new Error(
+            `No se pudo avanzar los ciclos de facturación de ${cuenta.banco || cuenta.nombre || 'la tarjeta'}.`
+          );
+        }
+      }
       continue;
     }
     for (let desplazamiento = -2; desplazamiento <= 2; desplazamiento += 1) {

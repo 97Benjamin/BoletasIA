@@ -731,7 +731,9 @@ export default function TransactionsScreen() {
         await Promise.all([
           supabase
             .from('cuentas')
-            .select('id, nombre, tipo, banco, saldo_actual, dia_corte, dia_pago')
+            .select(
+              'id, nombre, tipo, banco, saldo_actual, dia_corte, dia_pago, inicio_ultimo_ciclo_real, ultimo_corte_real'
+            )
             .eq('user_id', userId)
             .order('nombre'),
           supabase
@@ -797,6 +799,11 @@ export default function TransactionsScreen() {
                   banco: readText(row, 'banco'),
                   diaCorte: readAmount(row, 'dia_corte'),
                   diaPago: readAmount(row, 'dia_pago'),
+                  inicioUltimoCicloReal: readText(
+                    row,
+                    'inicio_ultimo_ciclo_real'
+                  ),
+                  ultimoCorteReal: readText(row, 'ultimo_corte_real'),
                 },
               ];
         })
